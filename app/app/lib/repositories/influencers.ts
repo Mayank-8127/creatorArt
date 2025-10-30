@@ -37,6 +37,35 @@ export async function upsertInfluencer(doc: InfluencerDocument): Promise<void> {
   );
 }
 
+export async function upsertChainInfluencer(params: {
+  username: string;
+  imageRoot: Buffer;
+  pendingEscrow: bigint;
+  totalChanges: bigint;
+  activeWallet: string | null;
+  blockTime?: number | null;
+}): Promise<void> {
+  const col = await influencersCollection();
+  const createdAt = params.blockTime ? new Date(params.blockTime * 1000) : new Date();
+  await col.updateOne(
+    { username: params.username },
+    {
+      $set: {
+        displayName: params.username,
+        activeWallet: params.activeWallet,
+        pendingEscrowLamports: params.pendingEscrow.toString(),
+        totalChanges: Number(params.totalChanges),
+        imageRoot: Buffer.from(params.imageRoot).toString("hex"),
+        updatedAt: new Date(),
+      },
+      $setOnInsert: {
+        createdAt,
+      },
+    },
+    { upsert: true },
+  );
+}
+
 export async function setInfluencerWallet(
   username: string,
   wallet: string | null,

@@ -3,7 +3,7 @@ import type { ObjectId } from "mongodb";
 export interface InfluencerDocument {
   _id?: ObjectId;
   username: string;
-  displayName: string;
+  displayName?: string;
   description?: string;
   activeWallet?: string | null;
   pendingEscrowLamports: string;

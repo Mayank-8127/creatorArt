@@ -8,11 +8,14 @@ skip-lint = false
 [programs.localnet]
 creatorart = "Eb5QLWPRfdmB8Aw5Ce3a7EGScDWSscoh4L9PHiTsXiRP"
 
+[programs.devnet]
+creatorart = "Fg6PaFpoGXkYsidMpWxqSWJ88j9fXu7Y9pShbih1mE8E"
+
 [registry]
 url = "https://api.apr.dev"
 
 [provider]
-cluster = "localnet"
+cluster = "devnet"
 wallet = "~/.config/solana/id.json"
 
 [scripts]
