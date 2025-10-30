@@ -1,7 +1,12 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  /* config options here */
+  turbopack: {
+    root: "/home/jarvis/projects/creatorart/app",
+  },
+  experimental: {
+    externalDir: true,
+  },
 };
 
 export default nextConfig;
