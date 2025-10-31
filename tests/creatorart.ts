@@ -163,11 +163,6 @@ describe("creatorart", () => {
 
     // Register influencer wallet and release escrow.
     const influencerWallet = anchor.web3.Keypair.generate();
-    const airdropSignature = await provider.connection.requestAirdrop(
-      influencerWallet.publicKey,
-      1_000_000,
-    );
-    await provider.connection.confirmTransaction(airdropSignature, "confirmed");
 
     const walletBefore = BigInt(await provider.connection.getBalance(influencerWallet.publicKey));
 

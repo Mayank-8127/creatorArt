@@ -2,17 +2,19 @@
 
 import type React from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { PublicKey, Transaction } from "@solana/web3.js";
+import { ComputeBudgetProgram, Connection, PublicKey, SendTransactionError, Transaction } from "@solana/web3.js";
 import { useConnection, useWallet } from "@solana/wallet-adapter-react";
 import { WalletMultiButton } from "@solana/wallet-adapter-react-ui";
+import { WalletSendTransactionError } from "@solana/wallet-adapter-base";
 import type { CreatorOverview } from "@/app/lib/services/publicData";
 import { formatLamports, formatRelativeTime } from "@/app/lib/format";
 import { computeTotalPrice } from "@/app/lib/pricing";
-import { createSubmitPixelsInstruction } from "@/app/lib/transactions";
+import { createSubmitPixelsInstruction, decodeSubmitPixelsInstruction } from "@/app/lib/transactions";
 import { hashLeaf, reconstructRoot, bytesToHex } from "@/app/lib/merkle-client";
 import { CanvasMerkleTree } from "@/app/lib/merkle-tree";
-import { DEFAULT_IMAGE_ROOT_HEX } from "@/app/lib/merkle-constants";
-import { deriveGlobalStatePda, deriveInfluencerPda } from "@/app/lib/solana-public";
+import { CANVAS_DIMENSION, DEFAULT_IMAGE_ROOT_HEX } from "@/app/lib/merkle-constants";
+import creatorartIdl from "@/idls/creatorart.json";
+import { PROGRAM_ID, deriveGlobalStatePda, deriveInfluencerPda } from "@/app/lib/solana-public";
 
 const DEFAULT_PIXEL_SIZE = 12;
 const MIN_CANVAS_SIZE = 64;
@@ -34,6 +36,8 @@ const PALETTE_GROUPS = [
 ];
 
 const DEFAULT_COLOR_HEX = PALETTE_GROUPS[0]?.colors[0] ?? "#00eaff";
+
+const CREATORART_ERROR_LOOKUP = createErrorLookup();
 
 type ApiCanvasLeaf = {
   leafIndex: string;
@@ -227,6 +231,627 @@ async function fetchCanvasSnapshot(username: string): Promise<CanvasSnapshot> {
   };
 }
 
+async function simulateTransactionForDiagnostics(connection: Connection, tx: Transaction): Promise<string[] | null> {
+  try {
+    const simulator = (connection as unknown as {
+      simulateTransaction?: (transaction: Transaction, config?: Record<string, unknown>) => Promise<{
+        value: { err: unknown; logs: (string | null | undefined)[] | null };
+      }>;
+    }).simulateTransaction;
+
+    if (!simulator) {
+      return null;
+    }
+
+    const result = await simulator.call(connection, tx, {
+      commitment: "processed",
+      sigVerify: false,
+    });
+
+    if (!result?.value?.logs) {
+      return null;
+    }
+
+    return normalizeLogs(result.value.logs);
+  } catch (error) {
+    console.warn("Transaction simulation for diagnostics failed", error);
+    return null;
+  }
+}
+
+function deriveTransactionErrorMessage(error: unknown, diagnosticLogs: string[] | null): string {
+  const combinedLogs = new Set<string>();
+  appendLogsToSet(combinedLogs, diagnosticLogs);
+  appendLogsToSet(combinedLogs, collectLogsDeep(error));
+
+  const logs = Array.from(combinedLogs);
+  const programMessage = extractProgramLogMessage(logs);
+  const messages = collectMessagesDeep(error);
+  const helpfulMessage = selectHelpfulMessage(messages);
+  const anchorHint = resolveAnchorErrorHint(error);
+
+  let finalMessage: string | null = null;
+
+  if (programMessage) {
+    finalMessage = logs.length > 1 ? `${programMessage}\n\n${formatLogsForDisplay(logs)}` : programMessage;
+  } else if (logs.length) {
+    if (helpfulMessage) {
+      finalMessage = `${helpfulMessage}\n\n${formatLogsForDisplay(logs)}`;
+    } else if (messages.length) {
+      finalMessage = `${messages.join(" | ")}\n\n${formatLogsForDisplay(logs)}`;
+    } else {
+      finalMessage = formatLogsForDisplay(logs);
+    }
+  } else if (helpfulMessage) {
+    if (/^unexpected error$/i.test(helpfulMessage) && error instanceof WalletSendTransactionError) {
+      finalMessage = "Wallet reported an unexpected error without additional logs. Confirm the approval in your wallet and retry.";
+    } else {
+      finalMessage = helpfulMessage;
+    }
+  } else if (messages.length) {
+    finalMessage = messages.join(" | ");
+  } else if (typeof error === "string") {
+    finalMessage = error;
+  } else if (error instanceof Error && error.message) {
+    finalMessage = error.message;
+  } else {
+    finalMessage = "Failed to submit canvas update";
+  }
+
+  const metadataSummaries = collectErrorMetadataSummaries(error);
+  if (metadataSummaries.length && shouldAppendDiagnostics(finalMessage, logs)) {
+    finalMessage = `${finalMessage}\n\n${formatDiagnosticsSummary(metadataSummaries)}`;
+  }
+
+  const normalizedFinal = finalMessage ?? "Failed to submit canvas update";
+
+  if (anchorHint && !normalizedFinal.toLowerCase().includes(anchorHint.toLowerCase())) {
+    return `${anchorHint}\n\n${normalizedFinal}`;
+  }
+
+  return normalizedFinal;
+}
+
+function collectLogsDeep(value: unknown): string[] | null {
+  if (!value) {
+    return null;
+  }
+
+  const collected = new Set<string>();
+  const seen = new Set<unknown>();
+  const stack: unknown[] = [value];
+
+  while (stack.length) {
+    const current = stack.pop();
+    if (!current || seen.has(current)) {
+      continue;
+    }
+    seen.add(current);
+
+    if (current instanceof WalletSendTransactionError) {
+      const walletLogs = (current as WalletSendTransactionError & { logs?: unknown }).logs;
+      if (Array.isArray(walletLogs)) {
+        appendLogsToSet(collected, normalizeLogs(walletLogs as (string | null | undefined)[]));
+      }
+    }
+
+    if (current instanceof SendTransactionError && current.logs) {
+      appendLogsToSet(collected, normalizeLogs(current.logs));
+    }
+
+    if (current instanceof Error && "cause" in current && current.cause) {
+      stack.push(current.cause);
+    }
+
+    if (isRecord(current)) {
+      const ownLogs = current.logs;
+      if (Array.isArray(ownLogs)) {
+        appendLogsToSet(collected, normalizeLogs(ownLogs as (string | null | undefined)[]));
+      }
+      for (const nested of extractNestedValues(current)) {
+        stack.push(nested);
+      }
+    }
+  }
+
+  return collected.size ? Array.from(collected) : null;
+}
+
+function collectMessagesDeep(value: unknown): string[] {
+  const messages = new Set<string>();
+  const seen = new Set<unknown>();
+  const stack: unknown[] = [value];
+
+  while (stack.length) {
+    const current = stack.pop();
+    if (!current || seen.has(current)) {
+      continue;
+    }
+    seen.add(current);
+
+    if (typeof current === "string") {
+      addMessage(messages, current);
+      continue;
+    }
+
+    if (current instanceof Error) {
+      addMessage(messages, current.message);
+      if ("cause" in current && current.cause) {
+        stack.push(current.cause);
+      }
+      continue;
+    }
+
+    if (isRecord(current)) {
+      const message = current.message;
+      addMessage(messages, typeof message === "string" ? message : undefined);
+      for (const nested of extractNestedValues(current)) {
+        stack.push(nested);
+      }
+    }
+  }
+
+  return Array.from(messages);
+}
+
+function addMessage(target: Set<string>, message: string | null | undefined): void {
+  if (!message) {
+    return;
+  }
+  const trimmed = message.trim();
+  if (trimmed) {
+    target.add(trimmed);
+  }
+}
+
+function selectHelpfulMessage(messages: string[]): string | null {
+  if (!messages.length) {
+    return null;
+  }
+
+  const normalized = messages
+    .map((msg) => msg.trim())
+    .filter((msg, index, all) => msg.length > 0 && all.indexOf(msg) === index);
+
+  if (!normalized.length) {
+    return null;
+  }
+
+  const priorityPatterns = [
+    /custom program error/i,
+    /anchorerror/i,
+    /transaction simulation failed/i,
+    /instruction\s+\d+/i,
+    /insufficient/i,
+    /lamports?/i,
+    /blockhash/i,
+    /signature/i,
+    /account/i,
+  ];
+
+  for (const pattern of priorityPatterns) {
+    const match = normalized.find((msg) => pattern.test(msg));
+    if (match) {
+      return match;
+    }
+  }
+
+  const nonGeneric = normalized.find((msg) => !/^unexpected error$/i.test(msg) && !/^unknown error$/i.test(msg) && !/^error$/i.test(msg));
+  if (nonGeneric) {
+    return nonGeneric;
+  }
+
+  return normalized[0];
+}
+
+function shouldAppendDiagnostics(message: string | null, logs: string[]): boolean {
+  if (logs.length) {
+    return false;
+  }
+  if (!message) {
+    return true;
+  }
+  const lower = message.toLowerCase();
+  return lower.includes("unexpected error") || lower.includes("failed to submit canvas update") || lower.includes("wallet reported");
+}
+
+function formatDiagnosticsSummary(lines: string[]): string {
+  const limited = lines.slice(0, 5);
+  return `Diagnostics:\n- ${limited.join("\n- ")}`;
+}
+
+function collectErrorMetadataSummaries(value: unknown): string[] {
+  const summaries: string[] = [];
+  const seen = new Set<unknown>();
+  const stack: Array<{ current: unknown; path: string }> = [{ current: value, path: "error" }];
+  const nestedKeys = ["error", "cause", "data", "value", "context", "details", "source", "info", "payload", "originalError"];
+
+  while (stack.length && summaries.length < 8) {
+    const { current, path } = stack.pop()!;
+    if (!isRecord(current)) {
+      continue;
+    }
+    if (seen.has(current)) {
+      continue;
+    }
+    seen.add(current);
+
+    const summary = describeObjectForDiagnostics(current, path);
+    if (summary) {
+      summaries.push(summary);
+    }
+
+    for (const key of nestedKeys) {
+      if (!(key in current)) {
+        continue;
+      }
+      const next = current[key];
+      if (!next || typeof next !== "object") {
+        continue;
+      }
+      if (Array.isArray(next)) {
+        continue;
+      }
+      stack.push({ current: next, path: `${path}.${key}` });
+    }
+  }
+
+  return summaries;
+}
+
+function describeObjectForDiagnostics(value: Record<string, unknown>, path: string): string | null {
+  const parts: string[] = [];
+
+  const explicitName = typeof value.name === "string" ? value.name.trim() : "";
+  const ctorName = value.constructor && typeof value.constructor === "function" && value.constructor !== Object ? value.constructor.name : "";
+  const name = explicitName || ctorName;
+  if (name) {
+    parts.push(name);
+  }
+
+  if ("code" in value && value.code !== undefined && value.code !== null) {
+    parts.push(`code=${String(value.code)}`);
+  }
+
+  if ("status" in value && value.status !== undefined && value.status !== null && typeof value.status !== "function") {
+    parts.push(`status=${String(value.status)}`);
+  }
+
+  if ("originalMessage" in value && typeof value.originalMessage === "string") {
+    const original = value.originalMessage.trim();
+    if (original) {
+      parts.push(`original=${original}`);
+    }
+  }
+
+  if ("message" in value && typeof value.message === "string") {
+    const message = value.message.trim();
+    if (message && !/^unexpected error$/i.test(message)) {
+      parts.push(`message=${message}`);
+    }
+  }
+
+  if ("signature" in value && typeof value.signature === "string" && value.signature) {
+    const signature = value.signature.length > 10 ? `${value.signature.slice(0, 8)}…` : value.signature;
+    parts.push(`signature=${signature}`);
+  }
+
+  if ("cluster" in value && typeof value.cluster === "string" && value.cluster.trim()) {
+    parts.push(`cluster=${value.cluster.trim()}`);
+  }
+
+  if ("wallet" in value && typeof value.wallet === "string" && value.wallet.trim()) {
+    parts.push(`wallet=${value.wallet.trim()}`);
+  }
+
+  if ("logs" in value && Array.isArray(value.logs) && value.logs.length) {
+    parts.push(`logs=${value.logs.length}`);
+  }
+
+  if ("err" in value && value.err !== undefined) {
+    const errSummary = formatErrDescriptor(value.err);
+    if (errSummary) {
+      parts.push(`err=${errSummary}`);
+    }
+  }
+
+  const excludedKeys = new Set(["name", "code", "status", "message", "originalMessage", "signature", "cluster", "wallet", "logs"]);
+  const extraKeys = Object.keys(value).filter((key) => !excludedKeys.has(key));
+  if (extraKeys.length) {
+    parts.push(`keys=${extraKeys.slice(0, 4).join(",")}${extraKeys.length > 4 ? "…" : ""}`);
+  }
+
+  if (!parts.length) {
+    return null;
+  }
+
+  return `${path}: ${parts.join(" | ")}`;
+}
+
+function formatErrDescriptor(err: unknown): string | null {
+  if (err === null || err === undefined) {
+    return null;
+  }
+  if (typeof err === "string" || typeof err === "number" || typeof err === "boolean") {
+    return String(err);
+  }
+  if (Array.isArray(err)) {
+    const formatted = err.map((entry) => formatErrDescriptor(entry)).filter(Boolean) as string[];
+    if (formatted.length) {
+      return `[${formatted.join(", ")}]`;
+    }
+    return "[unknown]";
+  }
+  if (isRecord(err)) {
+    if ("InstructionError" in err && Array.isArray((err as { InstructionError: unknown }).InstructionError)) {
+      const instructionError = (err as { InstructionError: unknown[] }).InstructionError;
+      const index = instructionError[0];
+      const detail = formatErrDescriptor(instructionError[1]);
+      const indexLabel = typeof index === "number" ? index : String(index ?? "?");
+      return `InstructionError(${indexLabel}${detail ? `, ${detail}` : ""})`;
+    }
+    if ("Custom" in err && typeof (err as { Custom: unknown }).Custom === "number") {
+      return `Custom(${(err as { Custom: number }).Custom})`;
+    }
+    if ("ProgramError" in err && typeof (err as { ProgramError: unknown }).ProgramError === "number") {
+      return `ProgramError(${(err as { ProgramError: number }).ProgramError})`;
+    }
+    const keys = Object.keys(err);
+    if (keys.length === 1) {
+      const key = keys[0];
+      const valueSummary = formatErrDescriptor((err as Record<string, unknown>)[key]);
+      return valueSummary ? `${key}=${valueSummary}` : key;
+    }
+  }
+  try {
+    const json = JSON.stringify(err);
+    if (json) {
+      return truncate(json, 120);
+    }
+  } catch (jsonError) {
+    console.warn("Unable to stringify error descriptor", jsonError);
+  }
+  return null;
+}
+
+function truncate(value: string, maxLength: number): string {
+  if (value.length <= maxLength) {
+    return value;
+  }
+  return `${value.slice(0, maxLength - 1)}…`;
+}
+
+type ProgramErrorDetail = {
+  instructionIndex: number | null;
+  customErrorCode: number | null;
+  programErrorCode: number | null;
+};
+
+type AnchorIdlErrorEntry = {
+  code: number;
+  name?: string;
+  msg?: string;
+};
+
+function createErrorLookup(): Map<number, { name: string; msg?: string }> {
+  const map = new Map<number, { name: string; msg?: string }>();
+  const errors = (creatorartIdl as { errors?: AnchorIdlErrorEntry[] } | undefined)?.errors;
+  if (Array.isArray(errors)) {
+    for (const entry of errors) {
+      if (typeof entry?.code === "number") {
+        map.set(entry.code, { name: entry.name ?? `Error ${entry.code}`, msg: entry.msg });
+      }
+    }
+  }
+  return map;
+}
+
+function resolveAnchorErrorHint(error: unknown): string | null {
+  const detail = extractProgramErrorDetail(error);
+  if (!detail) {
+    return null;
+  }
+
+  const instructionSuffix = typeof detail.instructionIndex === "number" && Number.isFinite(detail.instructionIndex)
+    ? ` (instruction ${detail.instructionIndex})`
+    : "";
+
+  if (typeof detail.customErrorCode === "number") {
+    const hexCode = `0x${detail.customErrorCode.toString(16)}`;
+    const lookup = CREATORART_ERROR_LOOKUP.get(detail.customErrorCode);
+    if (lookup) {
+      const base = `Program error ${lookup.name ?? detail.customErrorCode} (${detail.customErrorCode} / ${hexCode})${instructionSuffix}`;
+      return lookup.msg ? `${base}: ${lookup.msg}` : base;
+    }
+    return `Program returned custom error ${detail.customErrorCode} (${hexCode})${instructionSuffix}.`;
+  }
+
+  if (typeof detail.programErrorCode === "number") {
+    return `Program returned error code ${detail.programErrorCode}${instructionSuffix}.`;
+  }
+
+  return null;
+}
+
+function extractProgramErrorDetail(value: unknown): ProgramErrorDetail | null {
+  const seen = new Set<unknown>();
+  const stack: unknown[] = [value];
+
+  while (stack.length) {
+    const current = stack.pop();
+    if (!current || seen.has(current)) {
+      continue;
+    }
+    seen.add(current);
+
+    const parsedFromArray = parseInstructionError(current);
+    if (parsedFromArray) {
+      if (parsedFromArray.customErrorCode !== null || parsedFromArray.programErrorCode !== null) {
+        return parsedFromArray;
+      }
+    }
+
+    if (isRecord(current)) {
+      if (typeof current.err === "object" && current.err) {
+        stack.push(current.err);
+      }
+      if (typeof current.error === "object" && current.error) {
+        stack.push(current.error);
+      }
+      if (typeof current.data === "object" && current.data) {
+        stack.push(current.data);
+      }
+      if (typeof current.value === "object" && current.value) {
+        stack.push(current.value);
+      }
+      if (Array.isArray(current.InstructionError)) {
+        const parsed = parseInstructionError(current.InstructionError);
+        if (parsed && (parsed.customErrorCode !== null || parsed.programErrorCode !== null)) {
+          return parsed;
+        }
+      }
+      if (typeof current.Custom === "number") {
+        return {
+          instructionIndex: null,
+          customErrorCode: current.Custom,
+          programErrorCode: null,
+        };
+      }
+      if (typeof current.ProgramError === "number") {
+        return {
+          instructionIndex: null,
+          customErrorCode: null,
+          programErrorCode: current.ProgramError,
+        };
+      }
+      for (const nested of Object.values(current)) {
+        if (nested && (typeof nested === "object" || Array.isArray(nested))) {
+          stack.push(nested);
+        }
+      }
+    } else if (Array.isArray(current)) {
+      for (const entry of current) {
+        if (entry && (typeof entry === "object" || Array.isArray(entry))) {
+          stack.push(entry);
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
+function parseInstructionError(value: unknown): ProgramErrorDetail | null {
+  if (!Array.isArray(value) || value.length < 2) {
+    return null;
+  }
+  const [indexRaw, detailRaw] = value as [unknown, unknown];
+  const instructionIndex = typeof indexRaw === "number" && Number.isFinite(indexRaw) ? indexRaw : Number(indexRaw);
+  const descriptor = parseProgramErrorDescriptor(detailRaw);
+  return {
+    instructionIndex: Number.isFinite(instructionIndex) ? Number(instructionIndex) : null,
+    customErrorCode: descriptor.customErrorCode,
+    programErrorCode: descriptor.programErrorCode,
+  };
+}
+
+function parseProgramErrorDescriptor(value: unknown): Pick<ProgramErrorDetail, "customErrorCode" | "programErrorCode"> {
+  if (!value) {
+    return { customErrorCode: null, programErrorCode: null };
+  }
+  if (isRecord(value)) {
+    if (typeof value.Custom === "number") {
+      return { customErrorCode: value.Custom, programErrorCode: null };
+    }
+    if (typeof value.ProgramError === "number") {
+      return { customErrorCode: null, programErrorCode: value.ProgramError };
+    }
+    if (Array.isArray(value.InstructionError)) {
+      return parseProgramErrorDescriptor(value.InstructionError);
+    }
+  }
+  if (Array.isArray(value)) {
+    const parsed = parseInstructionError(value);
+    if (parsed) {
+      return { customErrorCode: parsed.customErrorCode, programErrorCode: parsed.programErrorCode };
+    }
+  }
+  return { customErrorCode: null, programErrorCode: null };
+}
+
+function extractNestedValues(record: Record<string, unknown>): unknown[] {
+  const nested: unknown[] = [];
+  for (const key of ["error", "cause", "data", "value", "source", "detail"]) {
+    if (key in record) {
+      nested.push(record[key]);
+    }
+  }
+  return nested;
+}
+
+function appendLogsToSet(target: Set<string>, source: string[] | null): void {
+  if (!source) {
+    return;
+  }
+  for (const entry of source) {
+    target.add(entry);
+  }
+}
+
+function normalizeLogs(logs: ReadonlyArray<string | null | undefined>): string[] {
+  const normalized: string[] = [];
+  for (const entry of logs) {
+    const clean = normalizeProgramLogEntry(entry);
+    if (clean && !normalized.includes(clean)) {
+      normalized.push(clean);
+    }
+  }
+  return normalized;
+}
+
+function normalizeProgramLogEntry(entry: unknown): string | null {
+  if (typeof entry !== "string") {
+    return null;
+  }
+  const trimmed = entry.trim();
+  if (!trimmed) {
+    return null;
+  }
+  const prefix = "Program log:";
+  return trimmed.startsWith(prefix) ? trimmed.slice(prefix.length).trim() : trimmed;
+}
+
+function extractProgramLogMessage(logs: ReadonlyArray<string>): string | null {
+  for (let i = logs.length - 1; i >= 0; i -= 1) {
+    const entry = logs[i];
+    const lower = entry.toLowerCase();
+    if (lower.includes("anchorerror")) {
+      return entry;
+    }
+    if (lower.includes("custom program error")) {
+      return entry;
+    }
+  }
+
+  for (let i = logs.length - 1; i >= 0; i -= 1) {
+    const entry = logs[i];
+    if (entry) {
+      return entry;
+    }
+  }
+
+  return null;
+}
+
+function formatLogsForDisplay(logs: string[]): string {
+  const recent = logs.slice(-8);
+  return ["Transaction failed. Recent logs:", ...recent].join("\n");
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
 export function CanvasWorkspace({ username, initialProfile }: CanvasWorkspaceProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const baseBufferRef = useRef<Uint8ClampedArray | null>(null);
@@ -271,9 +896,9 @@ export function CanvasWorkspace({ username, initialProfile }: CanvasWorkspacePro
     if (!context) {
       return;
     }
-  const imageData = new ImageData(dimensions.width, dimensions.height);
-  imageData.data.set(buffer);
-  context.putImageData(imageData, 0, 0);
+    const imageData = new ImageData(dimensions.width, dimensions.height);
+    imageData.data.set(buffer);
+    context.putImageData(imageData, 0, 0);
   }, [dimensions.height, dimensions.width]);
 
   const resetStatus = useCallback(() => {
@@ -573,11 +1198,12 @@ export function CanvasWorkspace({ username, initialProfile }: CanvasWorkspacePro
     }
 
     setIsSubmitting(true);
+    let lastPreparedTx: Transaction | null = null;
     try {
       setStatusMessage("Syncing latest canvas before submission...", "info");
       const latestSnapshot = await fetchCanvasSnapshot(username);
-  const targetWidth = MIN_CANVAS_SIZE;
-  const targetHeight = MIN_CANVAS_SIZE;
+      const targetWidth = CANVAS_DIMENSION;
+      const targetHeight = CANVAS_DIMENSION;
       const latestBase = buildBaseMap(latestSnapshot, targetWidth, targetHeight);
 
       const workingTree = await CanvasMerkleTree.create({
@@ -603,6 +1229,14 @@ export function CanvasWorkspace({ username, initialProfile }: CanvasWorkspacePro
         },
       });
 
+      const rebuiltRootHex = bytesToHex(workingTree.getRoot());
+      const expectedRootHex = latestSnapshot.profile?.imageRoot ?? latestSnapshot.root ?? DEFAULT_IMAGE_ROOT_HEX;
+      if (rebuiltRootHex !== expectedRootHex) {
+        throw new Error(
+          `Canvas snapshot is stale. Expected root ${expectedRootHex}, rebuilt ${rebuiltRootHex}. Run the indexer and reload.`,
+        );
+      }
+
       const orderedDrafts = [...drafts]
         .map((draft) => ({
           draft,
@@ -616,7 +1250,6 @@ export function CanvasWorkspace({ username, initialProfile }: CanvasWorkspacePro
       const influencerWallet =
         latestSnapshot.profile?.activeWallet ?? metadata.profile?.activeWallet ?? initialProfile.activeWallet ?? null;
       const walletKey = influencerWallet ? new PublicKey(influencerWallet) : influencerPda;
-
       for (let i = 0; i < orderedDrafts.length; i += 1) {
         const { draft, index } = orderedDrafts[i];
         const key = draft.key;
@@ -670,11 +1303,20 @@ export function CanvasWorkspace({ username, initialProfile }: CanvasWorkspacePro
         });
 
         const blockhash = await connection.getLatestBlockhash("confirmed");
+        const computeBudgetIx = ComputeBudgetProgram.setComputeUnitLimit({
+          units: 600_000,
+        });
+
         const tx = new Transaction({
           feePayer: publicKey,
           blockhash: blockhash.blockhash,
           lastValidBlockHeight: blockhash.lastValidBlockHeight,
-        }).add(instruction);
+        })
+          .add(computeBudgetIx)
+          .add(instruction);
+        lastPreparedTx = tx;
+
+        logTransactionSummary(tx, `pixel-${i + 1}-of-${orderedDrafts.length}`);
 
         setStatusMessage(`Awaiting approval for pixel ${i + 1} of ${orderedDrafts.length}...`, "info");
         const signature = await sendTransaction(tx, connection);
@@ -697,8 +1339,10 @@ export function CanvasWorkspace({ username, initialProfile }: CanvasWorkspacePro
       setStatusMessage("Pixels landed on-chain! Reloading canvas...", "success");
       await loadCanvas();
     } catch (error) {
-      console.error(error);
-      setStatusMessage(error instanceof Error ? error.message : "Failed to submit canvas update", "error");
+      console.error("Failed to submit canvas update", error);
+      const diagnosticLogs = lastPreparedTx ? await simulateTransactionForDiagnostics(connection, lastPreparedTx) : null;
+      const friendlyMessage = deriveTransactionErrorMessage(error, diagnosticLogs);
+      setStatusMessage(friendlyMessage, "error");
     } finally {
       setIsSubmitting(false);
     }
@@ -957,4 +1601,53 @@ export function CanvasWorkspace({ username, initialProfile }: CanvasWorkspacePro
       )}
     </section>
   );
+}
+
+function logTransactionSummary(tx: Transaction, label: string) {
+  const feePayer = tx.feePayer?.toBase58() ?? null;
+  const rawInstructions = tx.instructions.map((ix, index) => ({
+    index,
+    programId: ix.programId.toBase58(),
+    keys: ix.keys.map((key) => ({
+      pubkey: key.pubkey.toBase58(),
+      isSigner: key.isSigner,
+      isWritable: key.isWritable,
+    })),
+    data: Array.from(ix.data ?? []),
+    decoded: ix.programId.equals(PROGRAM_ID) ? decodeSubmitPixelsInstruction(ix.data) : null,
+  }));
+
+  const rawSummary = {
+    label,
+    feePayer,
+    recentBlockhash: tx.recentBlockhash ?? null,
+    lastValidBlockHeight: tx.lastValidBlockHeight ?? null,
+    instructions: rawInstructions,
+  };
+
+  console.debug("[canvas] transaction (raw)", JSON.parse(JSON.stringify(rawSummary)));
+
+  try {
+    const message = tx.compileMessage();
+    const summary = {
+      label,
+      recentBlockhash: message.recentBlockhash,
+      feePayer,
+      accountKeys: message.accountKeys.map((key, index) => ({
+        index,
+        address: key.toBase58(),
+        signer: message.isAccountSigner(index),
+        writable: message.isAccountWritable(index),
+      })),
+      instructions: message.instructions.map((ix, instructionIndex) => ({
+        index: instructionIndex,
+        program: message.accountKeys[ix.programIdIndex]?.toBase58() ?? null,
+        accounts: ix.accounts.map((accountIndex) => message.accountKeys[accountIndex]?.toBase58() ?? null),
+        dataBase58: ix.data,
+      })),
+    };
+    console.debug("[canvas] transaction (compiled)", JSON.parse(JSON.stringify(summary)));
+  } catch (error) {
+    console.warn("[canvas] failed to compile transaction for summary", { label, error });
+  }
 }
