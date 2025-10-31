@@ -6,10 +6,10 @@ resolution = true
 skip-lint = false
 
 [programs.localnet]
-creatorart = "Eb5QLWPRfdmB8Aw5Ce3a7EGScDWSscoh4L9PHiTsXiRP"
+creatorart = "xXGeBYQjhUPZopFuUUXE3RDp5mpDqfwdWQQ6gLPdBdS"
 
 [programs.devnet]
-creatorart = "Fg6PaFpoGXkYsidMpWxqSWJ88j9fXu7Y9pShbih1mE8E"
+creatorart = "xXGeBYQjhUPZopFuUUXE3RDp5mpDqfwdWQQ6gLPdBdS"
 
 [registry]
 url = "https://api.apr.dev"

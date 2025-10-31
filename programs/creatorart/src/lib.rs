@@ -24,7 +24,7 @@ pub const DEFAULT_IMAGE_ROOT: [u8; 32] = [
     0x30, 0xdb, 0x22, 0xf8, 0x67, 0x95, 0x4d, 0x17,
 ];
 
-declare_id!("Eb5QLWPRfdmB8Aw5Ce3a7EGScDWSscoh4L9PHiTsXiRP");
+declare_id!("xXGeBYQjhUPZopFuUUXE3RDp5mpDqfwdWQQ6gLPdBdS");
 
 #[program]
 pub mod creatorart {
