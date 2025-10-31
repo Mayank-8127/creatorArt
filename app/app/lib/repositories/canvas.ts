@@ -182,17 +182,3 @@ export async function buildProof(params: {
   }
   return hashes;
 }
-
-export async function getNodeHash(params: {
-  influencer: string;
-  depth: number;
-  index: bigint;
-}): Promise<string | null> {
-  const col = await nodesCollection();
-  const doc = await col.findOne({
-    influencer: params.influencer,
-    depth: params.depth,
-    index: params.index.toString(),
-  });
-  return doc?.hash ?? null;
-}

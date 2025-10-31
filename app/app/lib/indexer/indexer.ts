@@ -8,7 +8,7 @@ import {
   Connection,
 } from "@solana/web3.js";
 import creatorArtIdl from "@/idls/creatorart.json";
-import { PROGRAM_ID, DEFAULT_TREE_DEPTH } from "../constants";
+import { PROGRAM_ID } from "../constants";
 import { getConnection } from "../solana";
 import { loadIndexerState, saveIndexerState, hasProcessedSignature, markSignatureProcessed } from "../repositories/indexerState";
 import { upsertGlobalState } from "../repositories/globalState";
@@ -201,11 +201,10 @@ async function handleAddInfluencer(params: {
     return;
   }
   const decoded = coder.accounts.decode("InfluencerState", accountInfo.data) as any;
-  const imageRootBuf = bufferFrom(decoded.imageRoot ?? decoded.image_root);
-  const activeWallet = publicKeyToBase58(decoded.activeWallet ?? decoded.active_wallet);
+    const activeWallet = publicKeyToBase58(decoded.activeWallet ?? decoded.active_wallet);
   await upsertChainInfluencer({
     username: decoded.username,
-    imageRoot: imageRootBuf,
+    imageRoot: bufferFrom(decoded.imageRoot),
     pendingEscrow: bigIntFrom(decoded.pendingEscrow),
     totalChanges: bigIntFrom(decoded.totalChanges),
     activeWallet,
@@ -217,13 +216,6 @@ async function handleAddInfluencer(params: {
     totalChanges: bigIntFrom(decoded.totalChanges),
     spendDelta: BigInt(0),
     currentPriceLamports: pricePerChangeBig(bigIntFrom(decoded.totalChanges)),
-    signature: params.info.signature,
-    slot: params.info.slot,
-  });
-  await setMetadata({
-    influencer: decoded.username,
-    root: imageRootBuf,
-    treeDepth: DEFAULT_TREE_DEPTH,
     signature: params.info.signature,
     slot: params.info.slot,
   });
@@ -241,12 +233,12 @@ async function handleUpdateInfluencerWallet(params: {
     return;
   }
   const decoded = coder.accounts.decode("InfluencerState", accountInfo.data) as any;
-  const activeWallet = publicKeyToBase58(
-    decoded.activeWallet ?? decoded.active_wallet ?? decoded.activeWalletOption,
-  );
+    const activeWallet = publicKeyToBase58(
+      decoded.activeWallet ?? decoded.active_wallet ?? decoded.activeWalletOption,
+    );
   await upsertChainInfluencer({
     username: decoded.username,
-    imageRoot: bufferFrom(decoded.imageRoot ?? decoded.image_root),
+    imageRoot: bufferFrom(decoded.imageRoot),
     pendingEscrow: bigIntFrom(decoded.pendingEscrow),
     totalChanges: bigIntFrom(decoded.totalChanges),
     activeWallet,

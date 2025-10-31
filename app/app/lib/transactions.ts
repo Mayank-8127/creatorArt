@@ -70,7 +70,7 @@ export function createSubmitPixelsInstruction(params: {
       { pubkey: influencer, isSigner: false, isWritable: true },
       { pubkey: treasuryVault, isSigner: false, isWritable: true },
       { pubkey: params.influencerWallet, isSigner: false, isWritable: true },
-      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+  { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
     ],
     data,
   });

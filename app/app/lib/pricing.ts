@@ -28,14 +28,6 @@ export function computeTotalPrice(startChange: number, pixelCount: number): bigi
   return total;
 }
 
-export function computeTotalPriceBig(startChange: bigint, pixelCount: number): bigint {
-  let total = BigInt(0);
-  for (let i = 0; i < pixelCount; i += 1) {
-    total += pricePerChangeBig(startChange + BigInt(i));
-  }
-  return total;
-}
-
 export function splitPayment(total: bigint): { treasury: bigint; influencer: bigint } {
   const treasury = (total * TREASURY_BPS) / BPS_DENOMINATOR;
   const influencer = total - treasury;

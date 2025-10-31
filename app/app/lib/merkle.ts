@@ -23,21 +23,19 @@ export function hashLeaf(leaf: PixelLeafInput): Buffer {
   return hasher.digest();
 }
 
-export function hashInternal(left: Buffer, right: Buffer): Buffer {
-  const hasher = createHash("sha256");
-  hasher.update(left);
-  hasher.update(right);
-  return hasher.digest();
-}
-
 export function reconstructRoot(leafHash: Buffer, index: bigint, proof: Buffer[]): Buffer {
   let hash = leafHash;
   let idx = index;
   for (const sibling of proof) {
-    const isLeft = (idx & BigInt(1)) === BigInt(0);
-    const left = isLeft ? hash : sibling;
-    const right = isLeft ? sibling : hash;
-    hash = hashInternal(left, right);
+    const hasher = createHash("sha256");
+    if ((idx & BigInt(1)) === BigInt(0)) {
+      hasher.update(hash);
+      hasher.update(sibling);
+    } else {
+      hasher.update(sibling);
+      hasher.update(hash);
+    }
+    hash = hasher.digest();
     idx >>= BigInt(1);
   }
   return hash;
