@@ -17,3 +17,8 @@ export async function POST(req: NextRequest) {
   const result = await runIndexer({ maxBatches });
   return NextResponse.json(result);
 }
+
+export async function GET() {
+  const result = await runIndexer({});
+  return NextResponse.json(result);
+}
