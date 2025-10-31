@@ -259,6 +259,25 @@ async function simulateTransactionForDiagnostics(connection: Connection, tx: Tra
   }
 }
 
+async function triggerIndexerRun(): Promise<void> {
+  try {
+    const response = await fetch("/api/admin/indexer", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({}),
+    });
+
+    if (!response.ok) {
+      const text = await response.text().catch(() => "");
+      console.warn("[canvas] indexer returned non-200", { status: response.status, text });
+    }
+  } catch (error) {
+    console.warn("[canvas] indexer request failed", error);
+  }
+}
+
 function deriveTransactionErrorMessage(error: unknown, diagnosticLogs: string[] | null): string {
   const combinedLogs = new Set<string>();
   appendLogsToSet(combinedLogs, diagnosticLogs);
@@ -1197,8 +1216,9 @@ export function CanvasWorkspace({ username, initialProfile }: CanvasWorkspacePro
       return;
     }
 
-    setIsSubmitting(true);
-    let lastPreparedTx: Transaction | null = null;
+  setIsSubmitting(true);
+  let lastPreparedTx: Transaction | null = null;
+  let indexerTriggered = false;
     try {
       setStatusMessage("Syncing latest canvas before submission...", "info");
       const latestSnapshot = await fetchCanvasSnapshot(username);
@@ -1337,14 +1357,25 @@ export function CanvasWorkspace({ username, initialProfile }: CanvasWorkspacePro
       }
 
       setStatusMessage("Pixels landed on-chain! Reloading canvas...", "success");
+      await triggerIndexerRun();
+      indexerTriggered = true;
       await loadCanvas();
     } catch (error) {
       console.error("Failed to submit canvas update", error);
       const diagnosticLogs = lastPreparedTx ? await simulateTransactionForDiagnostics(connection, lastPreparedTx) : null;
       const friendlyMessage = deriveTransactionErrorMessage(error, diagnosticLogs);
       setStatusMessage(friendlyMessage, "error");
+      if (!indexerTriggered) {
+        await triggerIndexerRun();
+        indexerTriggered = true;
+      }
     } finally {
       setIsSubmitting(false);
+      if (!indexerTriggered) {
+        triggerIndexerRun().catch((indexerError) => {
+          console.warn("[canvas] indexer trigger failed", indexerError);
+        });
+      }
     }
   }, [
     connection,
