@@ -1,0 +1,3 @@
+export const CANVAS_DIMENSION = 64;
+export const CANVAS_LEAF_COUNT = CANVAS_DIMENSION * CANVAS_DIMENSION;
+export const DEFAULT_IMAGE_ROOT_HEX = "ebb2a859f06bbccbfc0d9d740f3643830bf0ebea0f5d5bb630db22f867954d17" as const;

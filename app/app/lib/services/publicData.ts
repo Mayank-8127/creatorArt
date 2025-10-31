@@ -1,6 +1,7 @@
 import { getInfluencer, listInfluencers } from "../repositories/influencers";
 import { countLeaves, getMetadata } from "../repositories/canvas";
 import { getCreatorStats, getGlobalStats, listCreatorStats, topSpenders } from "../repositories/stats";
+import { DEFAULT_IMAGE_ROOT_HEX } from "../merkle-constants";
 
 export interface CreatorOverview {
   username: string;
@@ -55,7 +56,7 @@ export async function fetchCreatorsOverview(): Promise<CreatorOverview[]> {
       username: influencer.username,
       displayName: influencer.displayName ?? influencer.username,
       description: influencer.description,
-      imageRoot: metadata?.root ?? influencer.imageRoot,
+  imageRoot: metadata?.root ?? influencer.imageRoot ?? DEFAULT_IMAGE_ROOT_HEX,
       activeWallet: influencer.activeWallet ?? null,
       pendingEscrowLamports: influencer.pendingEscrowLamports,
       metrics: stats
@@ -139,7 +140,7 @@ export async function fetchCreatorOverview(username: string): Promise<CreatorOve
     username,
     displayName: influencer?.displayName ?? username,
     description: influencer?.description,
-    imageRoot: metadata?.root ?? influencer?.imageRoot ?? "",
+  imageRoot: metadata?.root ?? influencer?.imageRoot ?? DEFAULT_IMAGE_ROOT_HEX,
     activeWallet: influencer?.activeWallet ?? null,
     pendingEscrowLamports: influencer?.pendingEscrowLamports ?? "0",
     metrics: stats

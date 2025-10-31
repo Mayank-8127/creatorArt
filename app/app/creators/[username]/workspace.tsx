@@ -9,7 +9,9 @@ import type { CreatorOverview } from "@/app/lib/services/publicData";
 import { formatLamports, formatRelativeTime } from "@/app/lib/format";
 import { computeTotalPrice } from "@/app/lib/pricing";
 import { createSubmitPixelsInstruction } from "@/app/lib/transactions";
-import { hashLeaf, reconstructRoot, bytesToHex, hexToBytes } from "@/app/lib/merkle-client";
+import { hashLeaf, reconstructRoot, bytesToHex } from "@/app/lib/merkle-client";
+import { CanvasMerkleTree } from "@/app/lib/merkle-tree";
+import { DEFAULT_IMAGE_ROOT_HEX } from "@/app/lib/merkle-constants";
 import { deriveGlobalStatePda, deriveInfluencerPda } from "@/app/lib/solana-public";
 
 const DEFAULT_PIXEL_SIZE = 12;
@@ -131,10 +133,6 @@ function setPixel(buffer: Uint8ClampedArray, width: number, x: number, y: number
   buffer[idx + 3] = color[3];
 }
 
-function computeLeafIndex(x: number, y: number, width: number): bigint {
-  return BigInt(y) * BigInt(width) + BigInt(x);
-}
-
 function inferCanvasDimensions(snapshot: CanvasSnapshot): { width: number; height: number } {
   let maxX = 0;
   let maxY = 0;
@@ -172,8 +170,9 @@ function buildBaseMap(snapshot: CanvasSnapshot, width: number, height: number): 
     for (let x = 0; x < width; x += 1) {
       const key = keyFromCoord(x, y);
       if (!map.has(key)) {
+        const index = CanvasMerkleTree.computeLeafIndex(x, y, width);
         map.set(key, {
-          leafIndex: computeLeafIndex(x, y, width).toString(),
+          leafIndex: index.toString(),
           x,
           y,
           color: [0, 0, 0, 0],
@@ -300,20 +299,50 @@ export function CanvasWorkspace({ username, initialProfile }: CanvasWorkspacePro
     }
   }, []);
 
-  const applyBufferFromSnapshot = useCallback((snapshot: CanvasSnapshot) => {
+  const applyBufferFromSnapshot = useCallback(async (snapshot: CanvasSnapshot) => {
     const { width, height } = inferCanvasDimensions(snapshot);
     const baseMap = buildBaseMap(snapshot, width, height);
+
+    const tree = await CanvasMerkleTree.create({
+      width,
+      height,
+      pixelAt: (x: number, y: number) => {
+        const key = keyFromCoord(x, y);
+        const pixel = baseMap.get(key);
+        if (!pixel) {
+          return {
+            x,
+            y,
+            color: [0, 0, 0, 0] as [number, number, number, number],
+            changeCount: BigInt(0),
+          };
+        }
+        return {
+          x: pixel.x,
+          y: pixel.y,
+          color: pixel.color,
+          changeCount: pixel.changeCount,
+        };
+      },
+    });
+
+    for (const pixel of baseMap.values()) {
+      const index = CanvasMerkleTree.computeLeafIndex(pixel.x, pixel.y, width);
+      pixel.hash = bytesToHex(tree.getLeafHash(index));
+    }
+
     const baseBuffer = new Uint8ClampedArray(width * height * 4);
     for (const pixel of baseMap.values()) {
       if (pixel.x < width && pixel.y < height) {
         setPixel(baseBuffer, width, pixel.x, pixel.y, pixel.color);
       }
     }
+
     baseBufferRef.current = baseBuffer;
     workingBufferRef.current = new Uint8ClampedArray(baseBuffer);
     setDimensions({ width, height });
     setMetadata({
-      root: snapshot.root,
+      root: snapshot.root ?? DEFAULT_IMAGE_ROOT_HEX,
       treeDepth: snapshot.treeDepth,
       stats: snapshot.stats,
       profile: snapshot.profile,
@@ -330,7 +359,7 @@ export function CanvasWorkspace({ username, initialProfile }: CanvasWorkspacePro
     try {
       setLoading(true);
       const snapshot = await fetchCanvasSnapshot(username);
-      applyBufferFromSnapshot(snapshot);
+      await applyBufferFromSnapshot(snapshot);
       setStatusMessage("Canvas synchronized with latest on-chain replay", "success");
     } catch (error) {
       console.error(error);
@@ -542,134 +571,128 @@ export function CanvasWorkspace({ username, initialProfile }: CanvasWorkspacePro
       setStatusMessage("No pixel changes staged", "error");
       return;
     }
+
     setIsSubmitting(true);
     try {
       setStatusMessage("Syncing latest canvas before submission...", "info");
-  const latest = await fetchCanvasSnapshot(username);
-  const inferredLatest = inferCanvasDimensions(latest);
-  const latestWidth = Math.max(dimensions.width, inferredLatest.width);
-  const latestHeight = Math.max(dimensions.height, inferredLatest.height);
-  const latestBase = buildBaseMap(latest, latestWidth, latestHeight);
+      const latestSnapshot = await fetchCanvasSnapshot(username);
+  const targetWidth = MIN_CANVAS_SIZE;
+  const targetHeight = MIN_CANVAS_SIZE;
+      const latestBase = buildBaseMap(latestSnapshot, targetWidth, targetHeight);
 
-      const orderedDrafts = [...drafts].sort((a, b) => {
-        const aIndex = BigInt(a.leafIndex);
-        const bIndex = BigInt(b.leafIndex);
-        if (aIndex === bIndex) {
-          return 0;
-        }
-        return aIndex > bIndex ? 1 : -1;
-      });
-      const leafIndices = orderedDrafts.map((draft) => draft.leafIndex);
-
-      setStatusMessage("Fetching Merkle proofs...", "info");
-      const proofsResponse = await fetch(`/api/canvas/${username}/proofs`, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
+      const workingTree = await CanvasMerkleTree.create({
+        width: targetWidth,
+        height: targetHeight,
+        pixelAt: (x: number, y: number) => {
+          const key = keyFromCoord(x, y);
+          const pixel = latestBase.get(key);
+          if (!pixel) {
+            return {
+              x,
+              y,
+              color: [0, 0, 0, 0] as [number, number, number, number],
+              changeCount: BigInt(0),
+            };
+          }
+          return {
+            x: pixel.x,
+            y: pixel.y,
+            color: pixel.color,
+            changeCount: pixel.changeCount,
+          };
         },
-        body: JSON.stringify({ leafIndices }),
       });
-      if (!proofsResponse.ok) {
-        throw new Error(`Proof lookup failed: ${proofsResponse.statusText}`);
-      }
-      const proofData = await proofsResponse.json();
-      const proofMap = new Map<string, { proof: string[]; leaf: ApiCanvasLeaf | null }>();
-      for (const entry of proofData.proofs ?? []) {
-        proofMap.set(entry.leafIndex, { proof: entry.proof, leaf: entry.leaf });
-      }
 
-      let runningRootHex: string | null = latest.root;
-      let runningRootBytes = runningRootHex ? hexToBytes(runningRootHex) : null;
+      const orderedDrafts = [...drafts]
+        .map((draft) => ({
+          draft,
+          index: CanvasMerkleTree.computeLeafIndex(draft.x, draft.y, targetWidth),
+        }))
+        .sort((a, b) => a.index - b.index);
 
-      const updates = [] as Parameters<typeof createSubmitPixelsInstruction>[0]["updates"];
+      let runningChanges = latestSnapshot.stats?.totalChanges ?? totalChanges;
+      const [globalState] = deriveGlobalStatePda();
+      const [influencerPda] = deriveInfluencerPda(globalState, username);
+      const influencerWallet =
+        latestSnapshot.profile?.activeWallet ?? metadata.profile?.activeWallet ?? initialProfile.activeWallet ?? null;
+      const walletKey = influencerWallet ? new PublicKey(influencerWallet) : influencerPda;
 
-      for (const draft of orderedDrafts) {
-        const latestPixel = latestBase.get(draft.key);
+      for (let i = 0; i < orderedDrafts.length; i += 1) {
+        const { draft, index } = orderedDrafts[i];
+        const key = draft.key;
+        const latestPixel = latestBase.get(key);
         if (!latestPixel) {
           throw new Error(`Pixel ${draft.x},${draft.y} is not indexed yet. Sync the indexer and retry.`);
-        }
-        const proofEntry = proofMap.get(draft.leafIndex);
-        if (!proofEntry) {
-          throw new Error(`Missing proof for leaf ${draft.leafIndex}`);
         }
         if (!colorsEqual(latestPixel.color, draft.baseColor)) {
           throw new Error(`Pixel ${draft.x},${draft.y} changed on-chain. Refresh the canvas to resolve conflicts.`);
         }
-        const oldLeafHash = await hashLeaf({
+        if (latestPixel.changeCount !== draft.baseChangeCount) {
+          throw new Error(`Pixel ${draft.x},${draft.y} has a conflicting change count. Reload and try again.`);
+        }
+
+        const proofBuffers = workingTree.getProof(index);
+        const proofHex = proofBuffers.map((segment) => bytesToHex(segment));
+
+        const oldLeaf = {
           x: latestPixel.x,
           y: latestPixel.y,
           color: latestPixel.color,
           changeCount: latestPixel.changeCount,
-        });
-        const expectedRoot = await reconstructRoot(oldLeafHash, BigInt(draft.leafIndex), proofEntry.proof);
-        if (runningRootBytes && bytesToHex(expectedRoot) !== bytesToHex(runningRootBytes)) {
-          throw new Error("Merkle proof mismatch detected. Reload the canvas and try again.");
-        }
-        const newLeafHash = await hashLeaf({
+        } as const;
+        const newChangeCount = latestPixel.changeCount + BigInt(1);
+        const newLeaf = {
           x: draft.x,
           y: draft.y,
           color: draft.newColor,
-          changeCount: latestPixel.changeCount + BigInt(1),
+          changeCount: newChangeCount,
+        } as const;
+
+        const newLeafHash = await hashLeaf(newLeaf);
+        const newRootBytes = await reconstructRoot(newLeafHash, BigInt(index), proofHex);
+        const expectedPrice = computeTotalPrice(runningChanges, 1);
+
+        const instruction = createSubmitPixelsInstruction({
+          payer: publicKey,
+          username,
+          pixelCount: 1,
+          expectedTotalPrice: expectedPrice,
+          newImageHash: newRootBytes,
+          updates: [
+            {
+              leafIndex: BigInt(index),
+              oldLeaf,
+              newLeaf,
+              proof: proofHex,
+            },
+          ],
+          influencerWallet: walletKey,
         });
-        runningRootBytes = await reconstructRoot(newLeafHash, BigInt(draft.leafIndex), proofEntry.proof);
-        runningRootHex = bytesToHex(runningRootBytes);
 
-        updates.push({
-          leafIndex: BigInt(draft.leafIndex),
-          oldLeaf: {
-            x: latestPixel.x,
-            y: latestPixel.y,
-            color: latestPixel.color,
-            changeCount: latestPixel.changeCount,
-          },
-          newLeaf: {
-            x: draft.x,
-            y: draft.y,
-            color: draft.newColor,
-            changeCount: latestPixel.changeCount + BigInt(1),
-          },
-          proof: proofEntry.proof,
+        const blockhash = await connection.getLatestBlockhash("confirmed");
+        const tx = new Transaction({
+          feePayer: publicKey,
+          blockhash: blockhash.blockhash,
+          lastValidBlockHeight: blockhash.lastValidBlockHeight,
+        }).add(instruction);
+
+        setStatusMessage(`Awaiting approval for pixel ${i + 1} of ${orderedDrafts.length}...`, "info");
+        const signature = await sendTransaction(tx, connection);
+        setStatusMessage(`Pixel ${i + 1} submitted: ${signature.slice(0, 8)}…`, "success");
+
+        await connection.confirmTransaction({
+          signature,
+          blockhash: blockhash.blockhash,
+          lastValidBlockHeight: blockhash.lastValidBlockHeight,
         });
+
+        await workingTree.setLeafHash(index, newLeafHash);
+        latestPixel.color = draft.newColor;
+        latestPixel.changeCount = newChangeCount;
+        latestPixel.hash = bytesToHex(newLeafHash);
+
+        runningChanges += 1;
       }
-
-      if (!runningRootBytes) {
-        throw new Error("Unable to compute new Merkle root. Refresh and retry.");
-      }
-
-      const startChanges = latest.stats?.totalChanges ?? totalChanges;
-      const expectedTotal = computeTotalPrice(startChanges, updates.length);
-      const [globalState] = deriveGlobalStatePda();
-      const [influencerPda] = deriveInfluencerPda(globalState, username);
-      const influencerWallet =
-        latest.profile?.activeWallet ?? metadata.profile?.activeWallet ?? initialProfile.activeWallet ?? null;
-      const walletKey = influencerWallet ? new PublicKey(influencerWallet) : influencerPda;
-
-      const instruction = createSubmitPixelsInstruction({
-        payer: publicKey,
-        username,
-        pixelCount: updates.length,
-        expectedTotalPrice: expectedTotal,
-        newImageHash: runningRootBytes,
-        updates,
-        influencerWallet: walletKey,
-      });
-
-      const blockhash = await connection.getLatestBlockhash("confirmed");
-      const tx = new Transaction({
-        feePayer: publicKey,
-        blockhash: blockhash.blockhash,
-        lastValidBlockHeight: blockhash.lastValidBlockHeight,
-      }).add(instruction);
-
-      setStatusMessage("Awaiting wallet approval...", "info");
-      const signature = await sendTransaction(tx, connection);
-      setStatusMessage(`Transaction submitted: ${signature.slice(0, 8)}…`, "success");
-
-      await connection.confirmTransaction({
-        signature,
-        blockhash: blockhash.blockhash,
-        lastValidBlockHeight: blockhash.lastValidBlockHeight,
-      });
 
       setStatusMessage("Pixels landed on-chain! Reloading canvas...", "success");
       await loadCanvas();
@@ -679,7 +702,18 @@ export function CanvasWorkspace({ username, initialProfile }: CanvasWorkspacePro
     } finally {
       setIsSubmitting(false);
     }
-  }, [connection, loadCanvas, metadata, publicKey, sendTransaction, setStatusMessage, totalChanges, username, connected, initialProfile.activeWallet, dimensions.height, dimensions.width]);
+  }, [
+    connection,
+    loadCanvas,
+    metadata,
+    publicKey,
+    sendTransaction,
+    setStatusMessage,
+    totalChanges,
+    username,
+    connected,
+    initialProfile.activeWallet,
+  ]);
 
   const topRowStats = useMemo(() => {
     const mintPrice = metadata?.stats?.currentPriceLamports ?? initialProfile.metrics?.currentPriceLamports ?? "0";

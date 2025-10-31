@@ -5,7 +5,7 @@ export async function POST(req: NextRequest) {
   let body: unknown;
   try {
     body = await req.json();
-  } catch (error) {
+  } catch {
     body = {};
   }
 

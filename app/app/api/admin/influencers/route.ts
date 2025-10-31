@@ -1,12 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { PublicKey, SystemProgram, TransactionInstruction } from "@solana/web3.js";
 import { z } from "zod";
-import { PROGRAM_ID, USERNAME_MAX_LEN } from "@/app/lib/constants";
+import { DEFAULT_IMAGE_ROOT_HEX, PROGRAM_ID, USERNAME_MAX_LEN } from "@/app/lib/constants";
 import { deriveGlobalStatePda, deriveInfluencerPda } from "@/app/lib/solana";
 import { encodeFixedHex, encodeString } from "@/app/lib/serialization";
 
 const ADD_INFLUENCER_DISCRIMINATOR = Buffer.from([121, 108, 73, 102, 155, 48, 68, 110]);
-const DEFAULT_IMAGE_ROOT = Buffer.alloc(32);
+const DEFAULT_IMAGE_ROOT = Buffer.from(DEFAULT_IMAGE_ROOT_HEX, "hex");
 
 const bodySchema = z.object({
   authority: z.string().min(1, "authority public key is required"),

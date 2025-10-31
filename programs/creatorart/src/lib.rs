@@ -15,6 +15,14 @@ pub const MAX_PRICE_LAMPORTS: u64 = 100_000_000; // 0.10 SOL
 pub const TREASURY_SEED: &[u8] = b"treasury";
 pub const GLOBAL_STATE_SEED: &[u8] = b"global_state";
 pub const INFLUENCER_SEED: &[u8] = b"influencer";
+pub const CANVAS_DIMENSION: usize = 64;
+pub const CANVAS_LEAF_COUNT: usize = CANVAS_DIMENSION * CANVAS_DIMENSION;
+pub const DEFAULT_IMAGE_ROOT: [u8; 32] = [
+    0xeb, 0xb2, 0xa8, 0x59, 0xf0, 0x6b, 0xbc, 0xcb,
+    0xfc, 0x0d, 0x9d, 0x74, 0x0f, 0x36, 0x43, 0x83,
+    0x0b, 0xf0, 0xeb, 0xea, 0x0f, 0x5d, 0x5b, 0xb6,
+    0x30, 0xdb, 0x22, 0xf8, 0x67, 0x95, 0x4d, 0x17,
+];
 
 declare_id!("Eb5QLWPRfdmB8Aw5Ce3a7EGScDWSscoh4L9PHiTsXiRP");
 
@@ -39,13 +47,18 @@ pub mod creatorart {
         require!(!username.is_empty(), CreatorError::InvalidUsername);
         require!(username.len() <= USERNAME_MAX_LEN, CreatorError::UsernameTooLong);
 
+        let mut normalized_root = image_hash;
+        if normalized_root.iter().all(|byte| *byte == 0) {
+            normalized_root = DEFAULT_IMAGE_ROOT;
+        }
+
         let influencer = &mut ctx.accounts.influencer;
         influencer.global_state = ctx.accounts.global_state.key();
         influencer.authority = ctx.accounts.authority.key();
         influencer.username = username;
         influencer.active_wallet = None;
         influencer.pending_escrow = 0;
-        influencer.image_root = image_hash;
+        influencer.image_root = normalized_root;
         influencer.total_changes = 0;
         influencer.bump = ctx.bumps.influencer;
         Ok(())

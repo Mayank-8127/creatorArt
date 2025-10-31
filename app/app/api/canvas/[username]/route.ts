@@ -2,6 +2,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { countLeaves, getMetadata, listLeaves } from "@/app/lib/repositories/canvas";
 import { getCreatorStats, topSpenders } from "@/app/lib/repositories/stats";
 import { getInfluencer } from "@/app/lib/repositories/influencers";
+import { CANVAS_LEAF_COUNT, DEFAULT_IMAGE_ROOT_HEX } from "@/app/lib/merkle-constants";
+
+const DEFAULT_TREE_DEPTH = Math.trunc(Math.log2(CANVAS_LEAF_COUNT));
 
 function parseNumber(value: string | null, fallback: number): number {
   if (!value) {
@@ -45,8 +48,8 @@ export async function GET(
 
   return NextResponse.json({
     influencer: username,
-    root: metadata?.root ?? null,
-    treeDepth: metadata?.treeDepth ?? null,
+    root: metadata?.root ?? DEFAULT_IMAGE_ROOT_HEX,
+    treeDepth: metadata?.treeDepth ?? DEFAULT_TREE_DEPTH,
     stats: stats
       ? {
           totalChanges: stats.totalChanges,

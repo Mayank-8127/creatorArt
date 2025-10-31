@@ -22,6 +22,7 @@ const MIN_PRICE_LAMPORTS = BigInt(10_000_000);
 const MAX_PRICE_LAMPORTS = BigInt(100_000_000);
 const TREASURY_BPS = BigInt(2000);
 const BPS_DENOMINATOR = BigInt(10_000);
+const DEFAULT_IMAGE_ROOT_HEX = "ebb2a859f06bbccbfc0d9d740f3643830bf0ebea0f5d5bb630db22f867954d17";
 
 anchor.setProvider(anchor.AnchorProvider.env());
 const provider = anchor.getProvider() as AnchorProvider;
@@ -58,7 +59,17 @@ describe("creatorart", () => {
     const influencerAccount = await programAccounts.influencerState.fetch(influencerPda);
     expect(influencerAccount.username).to.equal(username);
     expect(influencerAccount.activeWallet).to.be.null;
-    expect(Buffer.from(influencerAccount.imageRoot as number[])).to.deep.equal(initialRoot);
+  expect(Buffer.from(influencerAccount.imageRoot as number[])).to.deep.equal(initialRoot);
+  it("applies the default merkle root when none is supplied", async () => {
+    const username = uniqueUsername("def");
+    const { influencerPda, initialRoot } = await createInfluencer(username, null);
+
+    expect(Buffer.from(initialRoot).toString("hex")).to.equal(DEFAULT_IMAGE_ROOT_HEX);
+
+    const influencerAccount = await programAccounts.influencerState.fetch(influencerPda);
+    expect(Buffer.from(influencerAccount.imageRoot as number[]).toString("hex")).to.equal(DEFAULT_IMAGE_ROOT_HEX);
+    expect(influencerAccount.totalChanges.toNumber()).to.equal(0);
+  });
     expect(influencerAccount.pendingEscrow.toNumber()).to.equal(0);
     expect(influencerAccount.totalChanges.toNumber()).to.equal(0);
   });
@@ -327,13 +338,13 @@ async function ensureInitialized(): Promise<void> {
   }
 }
 
-async function createInfluencer(username: string, initialLeaf: LeafInput) {
+async function createInfluencer(username: string, initialLeaf: LeafInput | null) {
   const influencerPda = anchor.web3.PublicKey.findProgramAddressSync(
     [Buffer.from(INFLUENCER_SEED), globalStatePda.toBuffer(), Buffer.from(username)],
     program.programId,
   )[0];
 
-  const imageRoot = hashLeaf(initialLeaf);
+  const imageRoot = initialLeaf ? hashLeaf(initialLeaf) : Buffer.alloc(32);
 
   await programMethods
     .addInfluencer(username, Array.from(imageRoot))
@@ -345,5 +356,9 @@ async function createInfluencer(username: string, initialLeaf: LeafInput) {
     })
     .rpc();
 
-  return { influencerPda, initialRoot: imageRoot };
+  const influencerAccount = await programAccounts.influencerState.fetch(influencerPda);
+  return {
+    influencerPda,
+    initialRoot: Buffer.from(influencerAccount.imageRoot as number[]),
+  };
 }

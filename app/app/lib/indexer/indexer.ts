@@ -8,7 +8,7 @@ import {
   Connection,
 } from "@solana/web3.js";
 import creatorArtIdl from "@/idls/creatorart.json";
-import { PROGRAM_ID } from "../constants";
+import { CANVAS_LEAF_COUNT, DEFAULT_IMAGE_ROOT_HEX, PROGRAM_ID } from "../constants";
 import { getConnection } from "../solana";
 import { loadIndexerState, saveIndexerState, hasProcessedSignature, markSignatureProcessed } from "../repositories/indexerState";
 import { upsertGlobalState } from "../repositories/globalState";
@@ -22,8 +22,58 @@ import { Buffer } from "buffer";
 import bs58 from "bs58";
 
 const SIGNATURE_BATCH_LIMIT = 1000;
+const DEFAULT_IMAGE_ROOT_BUFFER = Buffer.from(DEFAULT_IMAGE_ROOT_HEX, "hex");
+const DEFAULT_TREE_DEPTH = Math.trunc(Math.log2(CANVAS_LEAF_COUNT));
 
 const coder = new BorshCoder(creatorArtIdl as Idl);
+
+interface GlobalStateAccount {
+  authority?: unknown;
+  treasuryVault?: unknown;
+  treasury_vault?: unknown;
+  bump?: unknown;
+  treasuryBump?: unknown;
+  treasury_bump?: unknown;
+}
+
+interface InfluencerStateAccount {
+  username?: unknown;
+  imageRoot?: unknown;
+  image_root?: unknown;
+  pendingEscrow?: unknown;
+  pending_escrow?: unknown;
+  totalChanges?: unknown;
+  total_changes?: unknown;
+  activeWallet?: unknown;
+  active_wallet?: unknown;
+  activeWalletOption?: unknown;
+}
+
+interface SubmitPixelsLeaf {
+  x?: unknown;
+  y?: unknown;
+  color?: unknown;
+  changeCount?: unknown;
+  change_count?: unknown;
+}
+
+interface SubmitPixelsUpdate {
+  leafIndex?: unknown;
+  leaf_index?: unknown;
+  newLeaf?: SubmitPixelsLeaf | null;
+  new_leaf?: SubmitPixelsLeaf | null;
+  proof?: unknown;
+}
+
+interface SubmitPixelsInstructionData {
+  pixelCount?: unknown;
+  pixel_count?: unknown;
+  expectedTotalPrice?: unknown;
+  expected_total_price?: unknown;
+  newImageHash?: unknown;
+  new_image_hash?: unknown;
+  updates?: unknown;
+}
 
 export interface IndexerRunOptions {
   maxBatches?: number;
@@ -145,7 +195,7 @@ async function processTransaction(tx: ParsedTransactionWithMeta, info: Confirmed
         tx,
         compiledIx: instruction,
         info,
-        data: decoded.data,
+        data: (decoded.data ?? {}) as SubmitPixelsInstructionData,
       });
     }
   }
@@ -159,7 +209,7 @@ function decodeInstruction(instruction: PartiallyDecodedInstruction) {
   try {
     const raw = Buffer.from(bs58.decode(instruction.data));
     return coder.instruction.decode(raw);
-  } catch (error) {
+  } catch {
     return null;
   }
 }
@@ -175,7 +225,7 @@ async function handleInitialize(params: {
   if (!accountInfo?.data) {
     return;
   }
-  const decoded = coder.accounts.decode("GlobalState", accountInfo.data) as any;
+  const decoded = coder.accounts.decode("GlobalState", accountInfo.data) as GlobalStateAccount;
   const authority = publicKeyToBase58(decoded.authority);
   const treasuryVault = publicKeyToBase58(decoded.treasuryVault ?? decoded.treasury_vault);
   if (!authority || !treasuryVault) {
@@ -184,8 +234,8 @@ async function handleInitialize(params: {
   await upsertGlobalState({
     authority,
     treasuryVault,
-    bump: decoded.bump,
-    treasuryBump: decoded.treasuryBump ?? decoded.treasury_bump,
+    bump: numberFrom(decoded.bump),
+    treasuryBump: numberFrom(decoded.treasuryBump ?? decoded.treasury_bump),
   });
 }
 
@@ -200,22 +250,36 @@ async function handleAddInfluencer(params: {
   if (!accountInfo?.data) {
     return;
   }
-  const decoded = coder.accounts.decode("InfluencerState", accountInfo.data) as any;
-    const activeWallet = publicKeyToBase58(decoded.activeWallet ?? decoded.active_wallet);
+  const decoded = coder.accounts.decode("InfluencerState", accountInfo.data) as InfluencerStateAccount;
+  const username = typeof decoded.username === "string" ? decoded.username : null;
+  if (!username) {
+    throw new Error(`missing username in influencer account ${influencerKey}`);
+  }
+  const activeWallet = publicKeyToBase58(decoded.activeWallet ?? decoded.active_wallet ?? decoded.activeWalletOption);
+  const imageRootBuffer = normalizeImageRoot(bufferFrom(decoded.imageRoot ?? decoded.image_root));
+  const pendingEscrow = bigIntFrom(decoded.pendingEscrow ?? decoded.pending_escrow);
+  const totalChanges = bigIntFrom(decoded.totalChanges ?? decoded.total_changes);
   await upsertChainInfluencer({
-    username: decoded.username,
-    imageRoot: bufferFrom(decoded.imageRoot),
-    pendingEscrow: bigIntFrom(decoded.pendingEscrow),
-    totalChanges: bigIntFrom(decoded.totalChanges),
+    username,
+    imageRoot: imageRootBuffer,
+    pendingEscrow,
+    totalChanges,
     activeWallet,
     blockTime: params.tx.blockTime,
   });
+  await setMetadata({
+    influencer: username,
+    root: imageRootBuffer,
+    treeDepth: DEFAULT_TREE_DEPTH,
+    signature: params.info.signature,
+    slot: params.info.slot,
+  });
   await incrementGlobalCreatorCount();
   await updateCreatorStats({
-    influencer: decoded.username,
-    totalChanges: bigIntFrom(decoded.totalChanges),
+    influencer: username,
+    totalChanges,
     spendDelta: BigInt(0),
-    currentPriceLamports: pricePerChangeBig(bigIntFrom(decoded.totalChanges)),
+    currentPriceLamports: pricePerChangeBig(totalChanges),
     signature: params.info.signature,
     slot: params.info.slot,
   });
@@ -232,15 +296,20 @@ async function handleUpdateInfluencerWallet(params: {
   if (!accountInfo?.data) {
     return;
   }
-  const decoded = coder.accounts.decode("InfluencerState", accountInfo.data) as any;
-    const activeWallet = publicKeyToBase58(
-      decoded.activeWallet ?? decoded.active_wallet ?? decoded.activeWalletOption,
-    );
+  const decoded = coder.accounts.decode("InfluencerState", accountInfo.data) as InfluencerStateAccount;
+  const username = typeof decoded.username === "string" ? decoded.username : null;
+  if (!username) {
+    throw new Error(`missing username in influencer account ${influencerKey}`);
+  }
+  const activeWallet = publicKeyToBase58(
+    decoded.activeWallet ?? decoded.active_wallet ?? decoded.activeWalletOption,
+  );
+  const imageRootBuffer = normalizeImageRoot(bufferFrom(decoded.imageRoot ?? decoded.image_root));
   await upsertChainInfluencer({
-    username: decoded.username,
-    imageRoot: bufferFrom(decoded.imageRoot),
-    pendingEscrow: bigIntFrom(decoded.pendingEscrow),
-    totalChanges: bigIntFrom(decoded.totalChanges),
+    username,
+    imageRoot: imageRootBuffer,
+    pendingEscrow: bigIntFrom(decoded.pendingEscrow ?? decoded.pending_escrow),
+    totalChanges: bigIntFrom(decoded.totalChanges ?? decoded.total_changes),
     activeWallet,
     blockTime: params.tx.blockTime,
   });
@@ -250,7 +319,7 @@ async function handleSubmitPixels(params: {
   tx: ParsedTransactionWithMeta;
   compiledIx: PartiallyDecodedInstruction;
   info: ConfirmedSignatureInfo;
-  data: any;
+  data: SubmitPixelsInstructionData;
 }): Promise<void> {
   const payer = toBase58Key(params.compiledIx.accounts[0]);
   const influencerKey = toBase58Key(params.compiledIx.accounts[2]);
@@ -259,22 +328,25 @@ async function handleSubmitPixels(params: {
   if (!accountInfo?.data) {
     return;
   }
-  const influencerAccount = coder.accounts.decode("InfluencerState", accountInfo.data) as any;
-  const username: string = influencerAccount.username;
+  const influencerAccount = coder.accounts.decode("InfluencerState", accountInfo.data) as InfluencerStateAccount;
+  const username = typeof influencerAccount.username === "string" ? influencerAccount.username : null;
+  if (!username) {
+    throw new Error(`missing username in influencer account ${influencerKey}`);
+  }
 
   const pixelCount = numberFrom(params.data.pixelCount ?? params.data.pixel_count);
   const expectedTotal = bigIntFrom(params.data.expectedTotalPrice ?? params.data.expected_total_price);
   const newImageHash = bufferFrom(params.data.newImageHash ?? params.data.new_image_hash);
-  const updates = Array.isArray(params.data.updates) ? params.data.updates : [];
+  const updates = parseUpdates(params.data.updates);
 
   let computedRoot: Buffer | null = null;
   let treeDepth = 0;
 
   for (const update of updates) {
     const leafIndex = bigIntFrom(update.leafIndex ?? update.leaf_index);
-    const newLeaf = update.newLeaf ?? update.new_leaf;
-    const proofRaw = update.proof ?? [];
-    const proof = proofRaw.map((segment: unknown) => bufferFrom(segment));
+    const newLeaf = resolveSubmitLeaf(update);
+    const proofRaw = parseProof(update.proof);
+  const proof = proofRaw.map((segment: unknown) => bufferFrom(segment));
     treeDepth = Math.max(treeDepth, proof.length);
 
     const color = tupleColor(newLeaf.color);
@@ -352,7 +424,7 @@ async function handleSubmitPixels(params: {
 
   await upsertChainInfluencer({
     username,
-    imageRoot: bufferFrom(influencerAccount.imageRoot ?? influencerAccount.image_root),
+    imageRoot: normalizeImageRoot(bufferFrom(influencerAccount.imageRoot ?? influencerAccount.image_root)),
     pendingEscrow,
     totalChanges,
     activeWallet,
@@ -389,36 +461,72 @@ async function handleSubmitPixels(params: {
   });
 }
 
-function numberFrom(value: any): number {
+function parseUpdates(value: unknown): SubmitPixelsUpdate[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value.filter(isRecord) as SubmitPixelsUpdate[];
+}
+
+function resolveSubmitLeaf(update: SubmitPixelsUpdate): SubmitPixelsLeaf {
+  const candidate = update.newLeaf ?? update.new_leaf;
+  if (isRecord(candidate)) {
+    return candidate as SubmitPixelsLeaf;
+  }
+  return {};
+}
+
+function parseProof(value: unknown): unknown[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value;
+}
+
+function numberFrom(value: unknown): number {
   if (typeof value === "number") {
     return value;
   }
   if (typeof value === "bigint") {
     return Number(value);
   }
-  if (value && typeof value.toNumber === "function") {
-    return value.toNumber();
+  if (typeof value === "object" && value !== null) {
+    if ("toNumber" in value && typeof (value as { toNumber: () => number }).toNumber === "function") {
+      return (value as { toNumber: () => number }).toNumber();
+    }
+    if ("toString" in value && typeof (value as { toString: () => string }).toString === "function") {
+      return Number((value as { toString: () => string }).toString());
+    }
   }
-  if (value && typeof value.toString === "function") {
-    return Number(value.toString());
+  if (typeof value === "string" && value) {
+    return Number(value);
   }
   return Number(value ?? 0);
 }
 
-function bigIntFrom(value: any): bigint {
+function bigIntFrom(value: unknown): bigint {
+  if (value === null || value === undefined) {
+    return BigInt(0);
+  }
+  if (typeof value === "boolean") {
+    return value ? BigInt(1) : BigInt(0);
+  }
   if (typeof value === "bigint") {
     return value;
   }
   if (typeof value === "number") {
     return BigInt(value);
   }
-  if (value && typeof value.toString === "function") {
-    return BigInt(value.toString());
+  if (typeof value === "object" && value !== null && "toString" in value && typeof (value as { toString: () => string }).toString === "function") {
+    return BigInt((value as { toString: () => string }).toString());
   }
-  return BigInt(value ?? 0);
+  if (typeof value === "string" && value) {
+    return BigInt(value);
+  }
+  return BigInt(0);
 }
 
-function bufferFrom(value: any): Buffer {
+function bufferFrom(value: unknown): Buffer {
   if (!value) {
     return Buffer.alloc(0);
   }
@@ -429,17 +537,44 @@ function bufferFrom(value: any): Buffer {
     return Buffer.from(value);
   }
   if (Array.isArray(value)) {
-    return Buffer.from(value);
+    return Buffer.from(value.map((item) => numberFrom(item)));
   }
   if (typeof value === "string") {
-    return Buffer.from(value, "hex");
+    const normalized = value.startsWith("0x") ? value.slice(2) : value;
+    return Buffer.from(normalized, "hex");
+  }
+  if (isIterable(value)) {
+    return Buffer.from(Array.from(value, (item) => numberFrom(item)));
+  }
+  if (typeof value === "object" && value !== null && "toBuffer" in value && typeof (value as { toBuffer: () => Buffer }).toBuffer === "function") {
+    return Buffer.from((value as { toBuffer: () => Buffer }).toBuffer());
   }
   throw new Error("unsupported buffer conversion");
 }
 
-function tupleColor(value: any): [number, number, number, number] {
-  const arr = Array.isArray(value) ? value : Array.from(value ?? []);
-  return [arr[0] ?? 0, arr[1] ?? 0, arr[2] ?? 0, arr[3] ?? 0];
+function normalizeImageRoot(buffer: Buffer): Buffer {
+  if (buffer.length === 32) {
+    return buffer;
+  }
+  if (buffer.length === 0) {
+    return Buffer.from(DEFAULT_IMAGE_ROOT_BUFFER);
+  }
+  if (buffer.length > 32) {
+    return Buffer.from(buffer.subarray(0, 32));
+  }
+  const out = Buffer.alloc(32);
+  buffer.copy(out, 0, 0, buffer.length);
+  return out;
+}
+
+function tupleColor(value: unknown): [number, number, number, number] {
+  const components = toArrayLike(value);
+  return [
+    numberFrom(components[0]),
+    numberFrom(components[1]),
+    numberFrom(components[2]),
+    numberFrom(components[3]),
+  ];
 }
 
 function hashInternal(left: Buffer, right: Buffer): Buffer {
@@ -459,27 +594,60 @@ function publicKeyToBase58(value: unknown): string | null {
   if (value instanceof PublicKey) {
     return value.toBase58();
   }
-  if (Buffer.isBuffer(value) || value instanceof Uint8Array) {
+  if (value instanceof Uint8Array || Buffer.isBuffer(value)) {
     return new PublicKey(value).toBase58();
   }
-  if (Array.isArray(value)) {
-    return new PublicKey(Uint8Array.from(value)).toBase58();
-  }
-  if (typeof value === "object" && value !== null && "toBase58" in value && typeof (value as { toBase58: () => string }).toBase58 === "function") {
-    return (value as { toBase58: () => string }).toBase58();
+  if (isRecord(value)) {
+    if ("toBase58" in value && typeof (value as { toBase58: () => string }).toBase58 === "function") {
+      return (value as { toBase58: () => string }).toBase58();
+    }
+    if (typeof value.pubkey === "string") {
+      return value.pubkey;
+    }
+    if ("toBuffer" in value && typeof (value as { toBuffer: () => Buffer }).toBuffer === "function") {
+      return new PublicKey((value as { toBuffer: () => Buffer }).toBuffer()).toBase58();
+    }
+    if (Array.isArray(value.data)) {
+      const bytes = Uint8Array.from(value.data.map((item: unknown) => numberFrom(item)));
+      return new PublicKey(bytes).toBase58();
+    }
   }
   return null;
 }
 
-function toBase58Key(value: any): string {
-  if (typeof value === "string") {
+function toBase58Key(value: unknown): string {
+  const resolved = publicKeyToBase58(value);
+  if (resolved) {
+    return resolved;
+  }
+  throw new Error("unable to derive base58 key");
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function isIterable(value: unknown): value is Iterable<unknown> {
+  return isRecord(value) && Symbol.iterator in value;
+}
+
+function toArrayLike(value: unknown): unknown[] {
+  if (Array.isArray(value)) {
     return value;
   }
-  if (value instanceof PublicKey) {
-    return value.toBase58();
+  if (value instanceof Uint8Array || Buffer.isBuffer(value)) {
+    return Array.from(value);
   }
-  if (value && typeof value.pubkey === "string") {
-    return value.pubkey;
+  if (isIterable(value)) {
+    return Array.from(value);
   }
-  return new PublicKey(value).toBase58();
+  if (typeof value === "string" && value.length) {
+    const normalized = value.startsWith("0x") ? value.slice(2) : value;
+    const pairs = normalized.match(/.{1,2}/g);
+    if (!pairs) {
+      return [];
+    }
+    return pairs.map((segment) => parseInt(segment, 16));
+  }
+  return [];
 }
