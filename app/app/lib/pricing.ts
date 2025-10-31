@@ -1,5 +1,8 @@
-import { BPS_DENOMINATOR, MAX_PRICE_LAMPORTS, MIN_PRICE_LAMPORTS, PRICE_STEP_CHANGE_COUNT, TREASURY_BPS } from "./constants";
-
+const PRICE_STEP_CHANGE_COUNT = 100_000;
+const MIN_PRICE_LAMPORTS = BigInt(10_000_000);
+const MAX_PRICE_LAMPORTS = BigInt(100_000_000);
+const TREASURY_BPS = BigInt(2_000);
+const BPS_DENOMINATOR = BigInt(10_000);
 const PRICE_STEP_CHANGE_COUNT_BIGINT = BigInt(PRICE_STEP_CHANGE_COUNT);
 const MAX_TIER = BigInt(9);
 
@@ -21,6 +24,14 @@ export function computeTotalPrice(startChange: number, pixelCount: number): bigi
   let total = BigInt(0);
   for (let i = 0; i < pixelCount; i += 1) {
     total += pricePerChange(startChange + i);
+  }
+  return total;
+}
+
+export function computeTotalPriceBig(startChange: bigint, pixelCount: number): bigint {
+  let total = BigInt(0);
+  for (let i = 0; i < pixelCount; i += 1) {
+    total += pricePerChangeBig(startChange + BigInt(i));
   }
   return total;
 }

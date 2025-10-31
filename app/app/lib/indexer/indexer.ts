@@ -8,7 +8,7 @@ import {
   Connection,
 } from "@solana/web3.js";
 import creatorArtIdl from "@/idls/creatorart.json";
-import { PROGRAM_ID } from "../constants";
+import { PROGRAM_ID, DEFAULT_TREE_DEPTH } from "../constants";
 import { getConnection } from "../solana";
 import { loadIndexerState, saveIndexerState, hasProcessedSignature, markSignatureProcessed } from "../repositories/indexerState";
 import { upsertGlobalState } from "../repositories/globalState";
@@ -176,11 +176,16 @@ async function handleInitialize(params: {
     return;
   }
   const decoded = coder.accounts.decode("GlobalState", accountInfo.data) as any;
+  const authority = publicKeyToBase58(decoded.authority);
+  const treasuryVault = publicKeyToBase58(decoded.treasuryVault ?? decoded.treasury_vault);
+  if (!authority || !treasuryVault) {
+    throw new Error(`Failed to decode global state account for signature ${params.signature}`);
+  }
   await upsertGlobalState({
-    authority: decoded.authority.toBase58(),
-    treasuryVault: decoded.treasuryVault.toBase58(),
+    authority,
+    treasuryVault,
     bump: decoded.bump,
-    treasuryBump: decoded.treasuryBump,
+    treasuryBump: decoded.treasuryBump ?? decoded.treasury_bump,
   });
 }
 
@@ -196,10 +201,11 @@ async function handleAddInfluencer(params: {
     return;
   }
   const decoded = coder.accounts.decode("InfluencerState", accountInfo.data) as any;
-  const activeWallet = decoded.activeWallet ? decoded.activeWallet.toBase58() : null;
+  const imageRootBuf = bufferFrom(decoded.imageRoot ?? decoded.image_root);
+  const activeWallet = publicKeyToBase58(decoded.activeWallet ?? decoded.active_wallet);
   await upsertChainInfluencer({
     username: decoded.username,
-    imageRoot: bufferFrom(decoded.imageRoot),
+    imageRoot: imageRootBuf,
     pendingEscrow: bigIntFrom(decoded.pendingEscrow),
     totalChanges: bigIntFrom(decoded.totalChanges),
     activeWallet,
@@ -211,6 +217,13 @@ async function handleAddInfluencer(params: {
     totalChanges: bigIntFrom(decoded.totalChanges),
     spendDelta: BigInt(0),
     currentPriceLamports: pricePerChangeBig(bigIntFrom(decoded.totalChanges)),
+    signature: params.info.signature,
+    slot: params.info.slot,
+  });
+  await setMetadata({
+    influencer: decoded.username,
+    root: imageRootBuf,
+    treeDepth: DEFAULT_TREE_DEPTH,
     signature: params.info.signature,
     slot: params.info.slot,
   });
@@ -228,10 +241,12 @@ async function handleUpdateInfluencerWallet(params: {
     return;
   }
   const decoded = coder.accounts.decode("InfluencerState", accountInfo.data) as any;
-  const activeWallet = decoded.activeWallet ? decoded.activeWallet.toBase58() : null;
+  const activeWallet = publicKeyToBase58(
+    decoded.activeWallet ?? decoded.active_wallet ?? decoded.activeWalletOption,
+  );
   await upsertChainInfluencer({
     username: decoded.username,
-    imageRoot: bufferFrom(decoded.imageRoot),
+    imageRoot: bufferFrom(decoded.imageRoot ?? decoded.image_root),
     pendingEscrow: bigIntFrom(decoded.pendingEscrow),
     totalChanges: bigIntFrom(decoded.totalChanges),
     activeWallet,
@@ -337,7 +352,9 @@ async function handleSubmitPixels(params: {
     });
   }
 
-  const activeWallet = influencerAccount.activeWallet ? influencerAccount.activeWallet.toBase58() : null;
+  const activeWallet = publicKeyToBase58(
+    influencerAccount.activeWallet ?? influencerAccount.active_wallet ?? influencerAccount.activeWalletOption,
+  );
   const totalChanges = bigIntFrom(influencerAccount.totalChanges ?? influencerAccount.total_changes);
   const pendingEscrow = bigIntFrom(influencerAccount.pendingEscrow ?? influencerAccount.pending_escrow);
 
@@ -438,6 +455,28 @@ function hashInternal(left: Buffer, right: Buffer): Buffer {
   hasher.update(left);
   hasher.update(right);
   return hasher.digest();
+}
+
+function publicKeyToBase58(value: unknown): string | null {
+  if (!value) {
+    return null;
+  }
+  if (typeof value === "string") {
+    return value;
+  }
+  if (value instanceof PublicKey) {
+    return value.toBase58();
+  }
+  if (Buffer.isBuffer(value) || value instanceof Uint8Array) {
+    return new PublicKey(value).toBase58();
+  }
+  if (Array.isArray(value)) {
+    return new PublicKey(Uint8Array.from(value)).toBase58();
+  }
+  if (typeof value === "object" && value !== null && "toBase58" in value && typeof (value as { toBase58: () => string }).toBase58 === "function") {
+    return (value as { toBase58: () => string }).toBase58();
+  }
+  return null;
 }
 
 function toBase58Key(value: any): string {

@@ -3,28 +3,57 @@
 import type React from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PublicKey, Transaction } from "@solana/web3.js";
+import { BorshCoder, Idl } from "@coral-xyz/anchor";
 import { useConnection, useWallet } from "@solana/wallet-adapter-react";
+import { WalletMultiButton } from "@solana/wallet-adapter-react-ui";
 import type { CreatorOverview } from "@/app/lib/services/publicData";
 import { formatLamports, formatRelativeTime } from "@/app/lib/format";
-import { computeTotalPrice } from "@/app/lib/pricing";
+import { computeTotalPrice, computeTotalPriceBig } from "@/app/lib/pricing";
 import { createSubmitPixelsInstruction } from "@/app/lib/transactions";
-import { hashLeaf, reconstructRoot, bytesToHex, hexToBytes } from "@/app/lib/merkle-client";
-import { deriveGlobalStatePda, deriveInfluencerPda } from "@/app/lib/solana";
+import { hashLeaf, reconstructRoot, bytesToHex, hexToBytes, hashInternal } from "@/app/lib/merkle-client";
+import { deriveGlobalStatePda, deriveInfluencerPda } from "@/app/lib/solana-public";
+import creatorArtIdl from "@/idls/creatorart.json";
 
 const DEFAULT_PIXEL_SIZE = 12;
 const MIN_CANVAS_SIZE = 64;
 const FETCH_PAGE_LIMIT = 2048;
 
-const PRESET_COLORS = [
-  "#00eaff",
-  "#2af598",
-  "#ff6cf7",
-  "#ff8c42",
-  "#ffe74c",
-  "#6b5bff",
-  "#ff4d6d",
-  "#21d4fd",
+const PROGRAM_ERROR_MAP: Record<number, string> = {
+  6000: "Instruction missing required bump seed",
+  6001: "Username cannot be empty",
+  6002: "Username exceeds maximum length",
+  6003: "Influencer wallet remains unchanged",
+  6004: "Insufficient escrow balance to release funds",
+  6005: "At least one pixel update is required",
+  6006: "Pixel updates count mismatch",
+  6007: "Submitted price does not match expected pricing",
+  6008: "Merkle proof verification failed",
+  6009: "Arithmetic overflow encountered",
+  6010: "Incorrect wallet account provided",
+  6011: "Influencer escrow account mismatch",
+  6012: "Invalid withdrawal amount",
+  6013: "Treasury has insufficient balance",
+  6014: "Lamport transfer failed",
+};
+
+const PALETTE_GROUPS = [
+  {
+    label: "Signature",
+    colors: ["#00eaff", "#15ffc5", "#6b5bff", "#ff6cf7", "#ffe74c", "#ff8c42"],
+  },
+  {
+    label: "Vibrant",
+    colors: ["#ff4d6d", "#fe7f2d", "#fcca46", "#a1ff0a", "#2af598", "#21d4fd"],
+  },
+  {
+    label: "Monochrome",
+    colors: ["#0f172a", "#1f2937", "#3f3f46", "#94a3b8", "#e2e8f0", "#f8fafc"],
+  },
 ];
+
+const DEFAULT_COLOR_HEX = PALETTE_GROUPS[0]?.colors[0] ?? "#00eaff";
+
+const accountCoder = new BorshCoder(creatorArtIdl as Idl);
 
 type ApiCanvasLeaf = {
   leafIndex: string;
@@ -89,6 +118,11 @@ type DraftPixel = {
   newColor: [number, number, number, number];
 };
 
+type ProofNodeMeta = {
+  depth: number;
+  index: bigint;
+};
+
 interface CanvasWorkspaceProps {
   username: string;
   initialProfile: CreatorOverview;
@@ -112,6 +146,23 @@ function hexToRgba(hex: string): [number, number, number, number] {
   return [rgb[0] ?? 0, rgb[1] ?? 0, rgb[2] ?? 0, 255];
 }
 
+function valueToBigInt(value: unknown): bigint {
+  if (typeof value === "bigint") {
+    return value;
+  }
+  if (typeof value === "number") {
+    return BigInt(value);
+  }
+  if (value && typeof (value as { toString: () => string }).toString === "function") {
+    try {
+      return BigInt((value as { toString: () => string }).toString());
+    } catch (error) {
+      console.warn("Failed to coerce value to bigint", error);
+    }
+  }
+  return BigInt(0);
+}
+
 function colorsEqual(a: [number, number, number, number], b: [number, number, number, number]): boolean {
   return a[0] === b[0] && a[1] === b[1] && a[2] === b[2] && a[3] === b[3];
 }
@@ -122,6 +173,125 @@ function setPixel(buffer: Uint8ClampedArray, width: number, x: number, y: number
   buffer[idx + 1] = color[1];
   buffer[idx + 2] = color[2];
   buffer[idx + 3] = color[3];
+}
+
+function computeLeafIndex(x: number, y: number, width: number): bigint {
+  return BigInt(y) * BigInt(width) + BigInt(x);
+}
+
+function inferCanvasDimensions(snapshot: CanvasSnapshot): { width: number; height: number } {
+  let maxX = 0;
+  let maxY = 0;
+  for (const leaf of snapshot.leaves) {
+    maxX = Math.max(maxX, leaf.x);
+    maxY = Math.max(maxY, leaf.y);
+  }
+
+  const depth = snapshot.treeDepth ?? 0;
+  const totalLeaves = depth > 0 ? Math.pow(2, depth) : 0;
+  const idealSide = totalLeaves > 0 ? Math.ceil(Math.sqrt(totalLeaves)) : 0;
+
+  const width = Math.max(MIN_CANVAS_SIZE, idealSide, maxX + 1);
+  const height = Math.max(MIN_CANVAS_SIZE, idealSide, maxY + 1);
+
+  return { width, height };
+}
+
+function buildBaseMap(snapshot: CanvasSnapshot, width: number, height: number): Map<string, CanvasPixel> {
+  const map = new Map<string, CanvasPixel>();
+
+  for (const leaf of snapshot.leaves) {
+    const key = keyFromCoord(leaf.x, leaf.y);
+    map.set(key, {
+      leafIndex: leaf.leafIndex,
+      x: leaf.x,
+      y: leaf.y,
+      color: leaf.color,
+      changeCount: BigInt(leaf.changeCount),
+      hash: leaf.hash,
+    });
+  }
+
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const key = keyFromCoord(x, y);
+      if (!map.has(key)) {
+        map.set(key, {
+          leafIndex: computeLeafIndex(x, y, width).toString(),
+          x,
+          y,
+          color: [0, 0, 0, 0],
+          changeCount: BigInt(0),
+          hash: "",
+        });
+      }
+    }
+  }
+
+  return map;
+}
+
+function nodeKey(depth: number, index: bigint): string {
+  return `${depth}:${index.toString()}`;
+}
+
+function extractErrorMessage(error: unknown): string {
+  if (!error) {
+    return "Unknown error";
+  }
+  if (error instanceof Error) {
+    if ("cause" in error && error.cause && error.cause instanceof Error && error.cause.message) {
+      return `${error.message}: ${error.cause.message}`;
+    }
+    const richMessage = (error as Error & { error?: string; logs?: string[] }).error;
+    const logs = (error as Error & { logs?: string[] }).logs;
+    if (richMessage) {
+      return `${error.message}: ${richMessage}`;
+    }
+    if (logs && logs.length > 0) {
+      const programErrorLine = logs.find((line) => line.includes("custom program error"));
+      if (programErrorLine) {
+        const match = programErrorLine.match(/custom program error: 0x([0-9a-f]+)/i);
+        if (match) {
+          const code = parseInt(match[1], 16);
+          const mapped = PROGRAM_ERROR_MAP[code];
+          if (mapped) {
+            return mapped;
+          }
+        }
+      }
+      return `${error.message}: ${logs[logs.length - 1]}`;
+    }
+    return error.message;
+  }
+  if (typeof error === "string") {
+    return error;
+  }
+  try {
+    return JSON.stringify(error);
+  } catch (jsonError) {
+    return String(error);
+  }
+}
+
+function interpretProgramError(logs: string[] | null | undefined): string | null {
+  if (!logs || logs.length === 0) {
+    return null;
+  }
+  const programErrorLine = logs.find((line) => line.includes("custom program error"));
+  if (programErrorLine) {
+    const match = programErrorLine.match(/custom program error: 0x([0-9a-f]+)/i);
+    if (match) {
+      const code = parseInt(match[1], 16);
+      const mapped = PROGRAM_ERROR_MAP[code];
+      return mapped ?? `Program error code 0x${match[1]}`;
+    }
+  }
+  const failureLine = logs.find((line) => /error|fail/i.test(line));
+  if (failureLine) {
+    return failureLine;
+  }
+  return logs[logs.length - 1] ?? null;
 }
 
 async function fetchCanvasSnapshot(username: string): Promise<CanvasSnapshot> {
@@ -178,8 +348,8 @@ export function CanvasWorkspace({ username, initialProfile }: CanvasWorkspacePro
   );
   const [pixelSize, setPixelSize] = useState(DEFAULT_PIXEL_SIZE);
   const [draftVersion, setDraftVersion] = useState(0);
-  const [selectedColor, setSelectedColor] = useState<[number, number, number, number]>(hexToRgba(PRESET_COLORS[0]));
-  const [colorHex, setColorHex] = useState(PRESET_COLORS[0]);
+  const [selectedColor, setSelectedColor] = useState<[number, number, number, number]>(hexToRgba(DEFAULT_COLOR_HEX));
+  const [colorHex, setColorHex] = useState(DEFAULT_COLOR_HEX);
   const [tool, setTool] = useState<"brush" | "eyedropper" | "erase">("brush");
   const [brushSize, setBrushSize] = useState(1);
   const [loading, setLoading] = useState(true);
@@ -190,6 +360,14 @@ export function CanvasWorkspace({ username, initialProfile }: CanvasWorkspacePro
 
   const { connection } = useConnection();
   const { publicKey, sendTransaction, connected } = useWallet();
+
+  const walletPreview = useMemo(() => {
+    if (!publicKey) {
+      return "Not connected";
+    }
+    const base58 = publicKey.toBase58();
+    return `${base58.slice(0, 4)}…${base58.slice(-4)}`;
+  }, [publicKey]);
 
   const renderCanvas = useCallback(() => {
     const canvas = canvasRef.current;
@@ -230,28 +408,13 @@ export function CanvasWorkspace({ username, initialProfile }: CanvasWorkspacePro
   }, []);
 
   const applyBufferFromSnapshot = useCallback((snapshot: CanvasSnapshot) => {
-    const baseMap = new Map<string, CanvasPixel>();
-    let maxX = 0;
-    let maxY = 0;
-    for (const leaf of snapshot.leaves) {
-      const key = keyFromCoord(leaf.x, leaf.y);
-      const pixel: CanvasPixel = {
-        leafIndex: leaf.leafIndex,
-        x: leaf.x,
-        y: leaf.y,
-        color: leaf.color,
-        changeCount: BigInt(leaf.changeCount),
-        hash: leaf.hash,
-      };
-      baseMap.set(key, pixel);
-      maxX = Math.max(maxX, leaf.x);
-      maxY = Math.max(maxY, leaf.y);
-    }
-    const width = Math.max(MIN_CANVAS_SIZE, maxX + 1);
-    const height = Math.max(MIN_CANVAS_SIZE, maxY + 1);
+    const { width, height } = inferCanvasDimensions(snapshot);
+    const baseMap = buildBaseMap(snapshot, width, height);
     const baseBuffer = new Uint8ClampedArray(width * height * 4);
     for (const pixel of baseMap.values()) {
-      setPixel(baseBuffer, width, pixel.x, pixel.y, pixel.color);
+      if (pixel.x < width && pixel.y < height) {
+        setPixel(baseBuffer, width, pixel.x, pixel.y, pixel.color);
+      }
     }
     baseBufferRef.current = baseBuffer;
     workingBufferRef.current = new Uint8ClampedArray(baseBuffer);
@@ -490,16 +653,13 @@ export function CanvasWorkspace({ username, initialProfile }: CanvasWorkspacePro
     try {
       setStatusMessage("Syncing latest canvas before submission...", "info");
       const latest = await fetchCanvasSnapshot(username);
-      const latestBase = new Map<string, CanvasPixel>();
-      for (const leaf of latest.leaves) {
-        latestBase.set(keyFromCoord(leaf.x, leaf.y), {
-          leafIndex: leaf.leafIndex,
-          x: leaf.x,
-          y: leaf.y,
-          color: leaf.color,
-          changeCount: BigInt(leaf.changeCount),
-          hash: leaf.hash,
-        });
+      const inferredLatest = inferCanvasDimensions(latest);
+      const latestWidth = Math.max(dimensions.width, inferredLatest.width);
+      const latestHeight = Math.max(dimensions.height, inferredLatest.height);
+      const latestBase = buildBaseMap(latest, latestWidth, latestHeight);
+      const leafByIndex = new Map<string, CanvasPixel>();
+      for (const pixel of latestBase.values()) {
+        leafByIndex.set(pixel.leafIndex, pixel);
       }
 
       const orderedDrafts = [...drafts].sort((a, b) => {
@@ -523,14 +683,101 @@ export function CanvasWorkspace({ username, initialProfile }: CanvasWorkspacePro
       if (!proofsResponse.ok) {
         throw new Error(`Proof lookup failed: ${proofsResponse.statusText}`);
       }
-      const proofData = await proofsResponse.json();
-      const proofMap = new Map<string, { proof: string[]; leaf: ApiCanvasLeaf | null }>();
+  const proofData = await proofsResponse.json();
+  const proofMap = new Map<string, { proof: string[]; leaf: ApiCanvasLeaf | null }>();
+  const proofMetadata = new Map<string, ProofNodeMeta[]>();
+  const nodeHashes = new Map<string, string>();
+
       for (const entry of proofData.proofs ?? []) {
-        proofMap.set(entry.leafIndex, { proof: entry.proof, leaf: entry.leaf });
+        const proofArray = Array.isArray(entry.proof) ? [...entry.proof] : [];
+        proofMap.set(entry.leafIndex, { proof: proofArray, leaf: entry.leaf ?? null });
+
+        const nodes: ProofNodeMeta[] = [];
+        let idxCursor = BigInt(entry.leafIndex);
+        for (let depth = 0; depth < proofArray.length; depth += 1) {
+          const siblingIndex = (idxCursor & BigInt(1)) === BigInt(0) ? idxCursor + BigInt(1) : idxCursor - BigInt(1);
+          nodes.push({ depth, index: siblingIndex });
+          nodeHashes.set(nodeKey(depth, siblingIndex), proofArray[depth]);
+          idxCursor >>= BigInt(1);
+        }
+        proofMetadata.set(entry.leafIndex, nodes);
+
+        const pixelForLeaf = leafByIndex.get(entry.leafIndex);
+        if (entry.leaf?.hash) {
+          nodeHashes.set(nodeKey(0, BigInt(entry.leafIndex)), entry.leaf.hash);
+        } else if (pixelForLeaf) {
+          const computedHash = bytesToHex(
+            await hashLeaf({
+              x: pixelForLeaf.x,
+              y: pixelForLeaf.y,
+              color: pixelForLeaf.color,
+              changeCount: pixelForLeaf.changeCount,
+            }),
+          );
+          nodeHashes.set(nodeKey(0, BigInt(entry.leafIndex)), computedHash);
+        }
       }
 
-      let runningRootHex: string | null = latest.root;
+      const [globalState] = deriveGlobalStatePda();
+      const [influencerPda] = deriveInfluencerPda(globalState, username);
+
+      const onChainAccountInfo = await connection.getAccountInfo(influencerPda, "confirmed");
+      if (!onChainAccountInfo || !onChainAccountInfo.data) {
+        setStatusMessage("Failed to fetch on-chain creator state. Please retry after syncing.", "error");
+        setIsSubmitting(false);
+        return;
+      }
+
+      let chainRootHex: string | null = null;
+      let chainTotalChanges: bigint | null = null;
+      try {
+        const decoded = accountCoder.accounts.decode("InfluencerState", onChainAccountInfo.data) as Record<string, unknown> & {
+          imageRoot?: number[] | Uint8Array;
+          image_root?: number[] | Uint8Array;
+          totalChanges?: unknown;
+          total_changes?: unknown;
+        };
+        const rootBytesCandidate = decoded.imageRoot ?? decoded.image_root;
+        if (rootBytesCandidate instanceof Uint8Array) {
+          chainRootHex = bytesToHex(rootBytesCandidate).toLowerCase();
+        } else if (Array.isArray(rootBytesCandidate)) {
+          chainRootHex = bytesToHex(Uint8Array.from(rootBytesCandidate)).toLowerCase();
+        }
+        const totalChangesField = decoded.totalChanges ?? decoded.total_changes;
+        chainTotalChanges = valueToBigInt(totalChangesField);
+      } catch (decodeError) {
+        console.error("Failed to decode influencer state", decodeError);
+      }
+
+      const rootCandidates: Array<string | null | undefined> = [
+        latest.root,
+        metadata?.root ?? null,
+        latest.profile?.imageRoot ?? null,
+        initialProfile.imageRoot ?? null,
+      ];
+      let baseRootHex: string | null = null;
+      for (const candidate of rootCandidates) {
+        if (typeof candidate === "string" && candidate.length > 0) {
+          baseRootHex = candidate.toLowerCase();
+          break;
+        }
+      }
+
+      if (chainRootHex && baseRootHex && chainRootHex !== baseRootHex) {
+        setStatusMessage(
+          "Canvas index is stale compared to the on-chain root. Run the indexer sync and reload before submitting.",
+          "error",
+        );
+        setIsSubmitting(false);
+        return;
+      }
+
+      const initialDepth = metadata?.treeDepth ?? latest.treeDepth ?? 0;
+      let runningRootHex: string | null = baseRootHex ?? chainRootHex ?? null;
       let runningRootBytes = runningRootHex ? hexToBytes(runningRootHex) : null;
+      if (runningRootHex) {
+        nodeHashes.set(nodeKey(initialDepth, BigInt(0)), runningRootHex);
+      }
 
       const updates = [] as Parameters<typeof createSubmitPixelsInstruction>[0]["updates"];
 
@@ -546,13 +793,27 @@ export function CanvasWorkspace({ username, initialProfile }: CanvasWorkspacePro
         if (!colorsEqual(latestPixel.color, draft.baseColor)) {
           throw new Error(`Pixel ${draft.x},${draft.y} changed on-chain. Refresh the canvas to resolve conflicts.`);
         }
+        const pathNodes = proofMetadata.get(draft.leafIndex) ?? [];
+        const workingProof = pathNodes.map((meta, indexPosition) => {
+          const key = nodeKey(meta.depth, meta.index);
+          let hash = nodeHashes.get(key);
+          if (!hash) {
+            const fallback = proofEntry.proof?.[indexPosition];
+            if (!fallback) {
+              throw new Error(`Missing proof node depth ${meta.depth} for leaf ${draft.leafIndex}`);
+            }
+            hash = fallback;
+            nodeHashes.set(key, hash);
+          }
+          return hash;
+        });
         const oldLeafHash = await hashLeaf({
           x: latestPixel.x,
           y: latestPixel.y,
           color: latestPixel.color,
           changeCount: latestPixel.changeCount,
         });
-        const expectedRoot = await reconstructRoot(oldLeafHash, BigInt(draft.leafIndex), proofEntry.proof);
+        const expectedRoot = await reconstructRoot(oldLeafHash, BigInt(draft.leafIndex), workingProof);
         if (runningRootBytes && bytesToHex(expectedRoot) !== bytesToHex(runningRootBytes)) {
           throw new Error("Merkle proof mismatch detected. Reload the canvas and try again.");
         }
@@ -562,8 +823,7 @@ export function CanvasWorkspace({ username, initialProfile }: CanvasWorkspacePro
           color: draft.newColor,
           changeCount: latestPixel.changeCount + BigInt(1),
         });
-        runningRootBytes = await reconstructRoot(newLeafHash, BigInt(draft.leafIndex), proofEntry.proof);
-        runningRootHex = bytesToHex(runningRootBytes);
+        const newLeafHex = bytesToHex(newLeafHash);
 
         updates.push({
           leafIndex: BigInt(draft.leafIndex),
@@ -579,20 +839,60 @@ export function CanvasWorkspace({ username, initialProfile }: CanvasWorkspacePro
             color: draft.newColor,
             changeCount: latestPixel.changeCount + BigInt(1),
           },
-          proof: proofEntry.proof,
+          proof: workingProof,
         });
+        proofEntry.proof = workingProof;
+
+        nodeHashes.set(nodeKey(0, BigInt(draft.leafIndex)), newLeafHex);
+        leafByIndex.set(draft.leafIndex, {
+          ...latestPixel,
+          color: draft.newColor,
+          changeCount: latestPixel.changeCount + BigInt(1),
+          hash: newLeafHex,
+        });
+        latestBase.set(draft.key, {
+          ...latestPixel,
+          color: draft.newColor,
+          changeCount: latestPixel.changeCount + BigInt(1),
+          hash: newLeafHex,
+        });
+
+        let idxCursor = BigInt(draft.leafIndex);
+        let rollingHash = newLeafHash;
+        for (let depth = 0; depth < workingProof.length; depth += 1) {
+          const siblingHex = workingProof[depth];
+          const siblingBytes = hexToBytes(siblingHex);
+          const isLeft = (idxCursor & BigInt(1)) === BigInt(0);
+          if (pathNodes[depth]) {
+            nodeHashes.set(nodeKey(pathNodes[depth].depth, pathNodes[depth].index), siblingHex);
+          }
+          const leftBytes = isLeft ? rollingHash : siblingBytes;
+          const rightBytes = isLeft ? siblingBytes : rollingHash;
+          const parentBytes = await hashInternal(leftBytes, rightBytes);
+          idxCursor >>= BigInt(1);
+          rollingHash = parentBytes;
+          nodeHashes.set(nodeKey(depth + 1, idxCursor), bytesToHex(parentBytes));
+        }
+
+        runningRootBytes = rollingHash;
+        runningRootHex = bytesToHex(rollingHash);
       }
 
       if (!runningRootBytes) {
         throw new Error("Unable to compute new Merkle root. Refresh and retry.");
       }
 
-      const startChanges = latest.stats?.totalChanges ?? totalChanges;
-      const expectedTotal = computeTotalPrice(startChanges, updates.length);
-      const [globalState] = deriveGlobalStatePda();
-      const [influencerPda] = deriveInfluencerPda(globalState, username);
+      const fallbackTotalChangesSource =
+        latest.profile?.totalChanges ??
+        latest.stats?.totalChanges ??
+        metadata?.stats?.totalChanges ??
+        initialProfile.metrics?.totalChanges ??
+        0;
+      const fallbackTotalChanges = BigInt(fallbackTotalChangesSource);
+      const startingChangeCount = chainTotalChanges ?? fallbackTotalChanges;
+      const expectedTotal = computeTotalPriceBig(startingChangeCount, updates.length);
       const influencerWallet =
-        latest.profile?.activeWallet ?? metadata.profile?.activeWallet ?? initialProfile.activeWallet ?? null;
+        latest.profile?.activeWallet ?? metadata?.profile?.activeWallet ?? initialProfile.activeWallet ?? null;
       const walletKey = influencerWallet ? new PublicKey(influencerWallet) : influencerPda;
 
       const instruction = createSubmitPixelsInstruction({
@@ -605,6 +905,7 @@ export function CanvasWorkspace({ username, initialProfile }: CanvasWorkspacePro
         influencerWallet: walletKey,
       });
 
+      setStatusMessage("Preparing transaction...", "info");
       const blockhash = await connection.getLatestBlockhash("confirmed");
       const tx = new Transaction({
         feePayer: publicKey,
@@ -612,15 +913,40 @@ export function CanvasWorkspace({ username, initialProfile }: CanvasWorkspacePro
         lastValidBlockHeight: blockhash.lastValidBlockHeight,
       }).add(instruction);
 
+      setStatusMessage("Simulating transaction...", "info");
+      // @ts-expect-error web3.js typing for simulateTransaction does not yet accept config when using legacy transactions
+      const simulation = await connection.simulateTransaction(tx, {
+        sigVerify: false,
+        commitment: "processed",
+      });
+      if (simulation.value.err) {
+        const message = interpretProgramError(simulation.value.logs) ?? JSON.stringify(simulation.value.err);
+        setStatusMessage(`Simulation failed: ${message}`, "error");
+        setIsSubmitting(false);
+        return;
+      }
+
       setStatusMessage("Awaiting wallet approval...", "info");
-      const signature = await sendTransaction(tx, connection);
+      let signature: string;
+      try {
+        signature = await sendTransaction(tx, connection);
+      } catch (sendError) {
+        console.error("Transaction rejected", sendError);
+        const message = extractErrorMessage(sendError);
+        setStatusMessage(`Transaction failed: ${message}`, "error");
+        setIsSubmitting(false);
+        return;
+      }
       setStatusMessage(`Transaction submitted: ${signature.slice(0, 8)}…`, "success");
 
-      await connection.confirmTransaction({
-        signature,
-        blockhash: blockhash.blockhash,
-        lastValidBlockHeight: blockhash.lastValidBlockHeight,
-      });
+      await connection.confirmTransaction(
+        {
+          signature,
+          blockhash: blockhash.blockhash,
+          lastValidBlockHeight: blockhash.lastValidBlockHeight,
+        },
+        "confirmed",
+      );
 
       setStatusMessage("Pixels landed on-chain! Reloading canvas...", "success");
       await loadCanvas();
@@ -630,7 +956,7 @@ export function CanvasWorkspace({ username, initialProfile }: CanvasWorkspacePro
     } finally {
       setIsSubmitting(false);
     }
-  }, [connection, loadCanvas, metadata, publicKey, sendTransaction, setStatusMessage, totalChanges, username, connected, initialProfile.activeWallet]);
+  }, [connection, loadCanvas, metadata, publicKey, sendTransaction, setStatusMessage, totalChanges, username, connected, initialProfile.activeWallet, dimensions.height, dimensions.width]);
 
   const topRowStats = useMemo(() => {
     const mintPrice = metadata?.stats?.currentPriceLamports ?? initialProfile.metrics?.currentPriceLamports ?? "0";
@@ -697,6 +1023,24 @@ export function CanvasWorkspace({ username, initialProfile }: CanvasWorkspacePro
         </div>
 
         <aside className="flex flex-col gap-6 rounded-3xl border border-cyan-500/30 bg-black/70 p-6">
+          <div className="rounded-2xl border border-cyan-500/30 bg-cyan-500/10 p-4 shadow-[0_0_30px_rgba(21,233,255,0.18)]">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold uppercase tracking-wide text-cyan-100/80">Wallet</h3>
+                <p className="mt-1 text-xs text-cyan-100/60">
+                  {connected ? `Connected as ${walletPreview}` : "Connect a wallet to mint pixel updates."}
+                </p>
+              </div>
+              <span
+                className={`h-2 w-2 rounded-full ${connected ? "bg-emerald-400" : "bg-rose-400"}`}
+                aria-hidden="true"
+              />
+            </div>
+            <div className="mt-4">
+              <WalletMultiButton className="w-full justify-center rounded-xl border border-cyan-400/40 bg-black/40 px-4 py-2 text-sm font-semibold text-cyan-100 hover:border-cyan-300/70 hover:bg-cyan-500/30" />
+            </div>
+          </div>
+
           <div>
             <h3 className="text-sm font-semibold uppercase tracking-wide text-cyan-100/70">Tools</h3>
             <div className="mt-4 flex flex-wrap gap-3">
@@ -753,33 +1097,52 @@ export function CanvasWorkspace({ username, initialProfile }: CanvasWorkspacePro
 
           <div>
             <h3 className="text-sm font-semibold uppercase tracking-wide text-cyan-100/70">Palette</h3>
-            <div className="mt-3 grid grid-cols-4 gap-3">
-              {PRESET_COLORS.map((hex) => (
-                <button
-                  key={hex}
-                  type="button"
-                  onClick={() => {
-                    setSelectedColor(hexToRgba(hex));
-                    setColorHex(hex);
-                    setTool("brush");
-                  }}
-                  style={{ background: hex }}
-                  className={`h-10 w-10 rounded-xl border transition ${
-                    colorHex === hex ? "border-cyan-200 shadow-[0_0_15px_rgba(21,233,255,0.45)]" : "border-cyan-500/30"
-                  }`}
-                  aria-label={`Use color ${hex}`}
-                />
+            <div className="mt-4 space-y-4">
+              {PALETTE_GROUPS.map((group) => (
+                <div key={group.label} className="space-y-2">
+                  <div className="flex items-center justify-between text-xs uppercase tracking-wide text-cyan-100/50">
+                    <span>{group.label}</span>
+                    <span>{group.colors.length} hues</span>
+                  </div>
+                  <div className="grid grid-cols-6 gap-3">
+                    {group.colors.map((hex) => (
+                      <button
+                        key={`${group.label}-${hex}`}
+                        type="button"
+                        onClick={() => {
+                          setSelectedColor(hexToRgba(hex));
+                          setColorHex(hex);
+                          setTool("brush");
+                        }}
+                        style={{ background: hex }}
+                        className={`h-10 w-10 rounded-xl border transition ${
+                          colorHex === hex
+                            ? "border-cyan-200 shadow-[0_0_18px_rgba(16,227,255,0.4)]"
+                            : "border-cyan-500/30 hover:border-cyan-200/60"
+                        }`}
+                        aria-label={`Use color ${hex}`}
+                      />
+                    ))}
+                  </div>
+                </div>
               ))}
             </div>
-            <input
-              type="color"
-              value={colorHex}
-              onChange={(event) => {
-                setColorHex(event.target.value);
-                setSelectedColor(hexToRgba(event.target.value));
-              }}
-              className="mt-3 h-10 w-full rounded-xl border border-cyan-500/30 bg-black/60"
-            />
+            <div className="mt-4 rounded-xl border border-cyan-500/30 bg-black/60 p-3">
+              <div className="flex items-center justify-between text-xs uppercase tracking-wide text-cyan-100/50">
+                <span>Custom</span>
+                <span className="font-mono text-cyan-100/80">{colorHex.toUpperCase()}</span>
+              </div>
+              <input
+                type="color"
+                value={colorHex}
+                onChange={(event) => {
+                  setColorHex(event.target.value);
+                  setSelectedColor(hexToRgba(event.target.value));
+                  setTool("brush");
+                }}
+                className="mt-3 h-12 w-full cursor-pointer rounded-lg border border-cyan-400/40 bg-transparent"
+              />
+            </div>
           </div>
 
           <div>

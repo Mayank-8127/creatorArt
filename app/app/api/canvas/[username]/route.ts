@@ -11,8 +11,11 @@ function parseNumber(value: string | null, fallback: number): number {
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
 }
 
-export async function GET(request: NextRequest, context: { params: { username: string } }) {
-  const username = context.params.username;
+export async function GET(
+  request: NextRequest,
+  context: { params: Promise<{ username: string }> },
+) {
+  const { username } = await context.params;
   const searchParams = request.nextUrl.searchParams;
   const limit = Math.max(1, Math.min(5000, parseNumber(searchParams.get("limit"), 1000)));
   const skip = parseNumber(searchParams.get("skip"), 0);

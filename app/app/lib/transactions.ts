@@ -2,8 +2,7 @@ import { BN, BorshCoder, Idl } from "@coral-xyz/anchor";
 import { PublicKey, SystemProgram, TransactionInstruction } from "@solana/web3.js";
 import { Buffer } from "buffer";
 import creatorArtIdl from "@/idls/creatorart.json";
-import { PROGRAM_ID } from "./constants";
-import { deriveGlobalStatePda, deriveInfluencerPda, deriveTreasuryPda } from "./solana";
+import { PROGRAM_ID, deriveGlobalStatePda, deriveInfluencerPda, deriveTreasuryPda } from "./solana-public";
 
 type MerkleUpdateInput = {
   leafIndex: bigint;
@@ -71,7 +70,7 @@ export function createSubmitPixelsInstruction(params: {
       { pubkey: influencer, isSigner: false, isWritable: true },
       { pubkey: treasuryVault, isSigner: false, isWritable: true },
       { pubkey: params.influencerWallet, isSigner: false, isWritable: true },
-  { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
     ],
     data,
   });
