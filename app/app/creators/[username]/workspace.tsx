@@ -896,14 +896,6 @@ export function CanvasWorkspace({ username, initialProfile }: CanvasWorkspacePro
   const { connection } = useConnection();
   const { publicKey, sendTransaction, connected } = useWallet();
 
-  const walletPreview = useMemo(() => {
-    if (!publicKey) {
-      return "Not connected";
-    }
-    const base58 = publicKey.toBase58();
-    return `${base58.slice(0, 4)}…${base58.slice(-4)}`;
-  }, [publicKey]);
-
   const renderCanvas = useCallback(() => {
     const canvas = canvasRef.current;
     const buffer = workingBufferRef.current;
@@ -1397,35 +1389,35 @@ export function CanvasWorkspace({ username, initialProfile }: CanvasWorkspacePro
 
   return (
     <section className="relative z-10 flex flex-col gap-10">
-      <div className="grid gap-6 lg:grid-cols-[2fr,1fr]">
-        <div className="rounded-3xl border border-cyan-500/30 bg-black/70 p-6">
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <h2 className="text-lg font-semibold text-white">Live canvas</h2>
-              <p className="text-xs uppercase tracking-wide text-cyan-100/60">
-                Root {metadata?.root ? metadata.root.slice(0, 16) + "…" : "—"}
-              </p>
-            </div>
-            <div className="flex items-center gap-3 text-xs text-cyan-100/70">
-              <button
-                type="button"
-                onClick={() => loadCanvas()}
-                className="rounded-full border border-cyan-400/40 px-4 py-2 font-semibold text-cyan-100 transition hover:border-cyan-300"
-                disabled={loading}
-              >
-                Sync from chain
-              </button>
-              <button
-                type="button"
-                onClick={clearDraft}
-                className="rounded-full border border-white/20 px-4 py-2 font-semibold text-white transition hover:border-white/40"
-              >
-                Clear edits
-              </button>
-            </div>
+      <div className="rounded-3xl border border-slate-800 bg-slate-950/75 p-6">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h2 className="text-lg font-semibold text-white">Live canvas</h2>
+            <p className="text-xs uppercase tracking-wide text-cyan-100/60">
+              Root {metadata?.root ? metadata.root.slice(0, 16) + "…" : "—"}
+            </p>
           </div>
+          <div className="flex items-center gap-3 text-xs text-cyan-100/70">
+            <button
+              type="button"
+              onClick={() => loadCanvas()}
+              className="rounded-lg border border-cyan-400/40 px-4 py-2 text-sm font-semibold text-cyan-100 transition hover:border-cyan-300 hover:bg-cyan-400/10"
+              disabled={loading}
+            >
+              Sync from chain
+            </button>
+            <button
+              type="button"
+              onClick={clearDraft}
+              className="rounded-lg border border-white/20 px-4 py-2 text-sm font-semibold text-white transition hover:border-white/40 hover:bg-white/5"
+            >
+              Clear edits
+            </button>
+          </div>
+        </div>
 
-          <div className="mt-6 flex flex-col items-center justify-center">
+  <div className="mt-8 grid gap-8 md:grid-cols-[minmax(0,4fr)_minmax(0,1fr)] lg:grid-cols-[minmax(0,4fr)_minmax(0,1fr)] xl:grid-cols-[minmax(0,4fr)_minmax(0,1fr)]">
+          <div className="rounded-2xl border border-slate-800 bg-slate-950/70 p-6">
             <div className="flex flex-col items-center gap-4">
               <canvas
                 ref={canvasRef}
@@ -1451,170 +1443,155 @@ export function CanvasWorkspace({ username, initialProfile }: CanvasWorkspacePro
               </p>
             </div>
           </div>
-        </div>
 
-        <aside className="flex flex-col gap-6 rounded-3xl border border-cyan-500/30 bg-black/70 p-6">
-          <div className="rounded-2xl border border-cyan-500/30 bg-cyan-500/10 p-4 shadow-[0_0_30px_rgba(21,233,255,0.18)]">
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <h3 className="text-sm font-semibold uppercase tracking-wide text-cyan-100/80">Wallet</h3>
-                <p className="mt-1 text-xs text-cyan-100/60">
-                  {connected ? `Connected as ${walletPreview}` : "Connect a wallet to mint pixel updates."}
-                </p>
+          <div className="flex flex-col gap-6">
+            <section className="rounded-2xl border border-slate-800 bg-slate-950/70 p-6">
+              <div className="flex flex-col gap-2">
+                <h3 className="text-sm font-semibold uppercase tracking-wide text-cyan-100/70">Tools</h3>
+                <p className="text-xs text-cyan-100/60">Switch modes to paint, sample, or remove pixels.</p>
               </div>
-              <span
-                className={`h-2 w-2 rounded-full ${connected ? "bg-emerald-400" : "bg-rose-400"}`}
-                aria-hidden="true"
-              />
-            </div>
-            <p className="mt-4 text-xs text-cyan-100/70">
-              Manage connections from the top navigation bar to authorise pixel submissions.
-            </p>
-          </div>
-
-          <div>
-            <h3 className="text-sm font-semibold uppercase tracking-wide text-cyan-100/70">Tools</h3>
-            <div className="mt-4 flex flex-wrap gap-3">
-              <button
-                type="button"
-                onClick={() => setTool("brush")}
-                className={`rounded-xl border px-4 py-2 text-sm font-semibold transition ${
-                  tool === "brush"
-                    ? "border-cyan-400 bg-cyan-500/20 text-cyan-50"
-                    : "border-cyan-500/30 bg-black/60 text-cyan-100/70 hover:border-cyan-300/50"
-                }`}
-              >
-                Brush
-              </button>
-              <button
-                type="button"
-                onClick={() => setTool("eyedropper")}
-                className={`rounded-xl border px-4 py-2 text-sm font-semibold transition ${
-                  tool === "eyedropper"
-                    ? "border-cyan-400 bg-cyan-500/20 text-cyan-50"
-                    : "border-cyan-500/30 bg-black/60 text-cyan-100/70 hover:border-cyan-300/50"
-                }`}
-              >
-                Eyedropper
-              </button>
-              <button
-                type="button"
-                onClick={() => setTool("erase")}
-                className={`rounded-xl border px-4 py-2 text-sm font-semibold transition ${
-                  tool === "erase"
-                    ? "border-cyan-400 bg-cyan-500/20 text-cyan-50"
-                    : "border-cyan-500/30 bg-black/60 text-cyan-100/70 hover:border-cyan-300/50"
-                }`}
-              >
-                Erase
-              </button>
-            </div>
-          </div>
-
-          <div>
-            <h3 className="text-sm font-semibold uppercase tracking-wide text-cyan-100/70">Brush</h3>
-            <div className="mt-3 flex items-center gap-3">
-              <input
-                type="range"
-                min={1}
-                max={6}
-                value={brushSize}
-                onChange={(event) => setBrushSize(Number(event.target.value))}
-                className="accent-cyan-400"
-              />
-              <span className="text-sm text-cyan-100/70">{brushSize} px</span>
-            </div>
-          </div>
-
-          <div>
-            <h3 className="text-sm font-semibold uppercase tracking-wide text-cyan-100/70">Palette</h3>
-            <div className="mt-4 space-y-4">
-              {PALETTE_GROUPS.map((group) => (
-                <div key={group.label} className="space-y-2">
-                  <div className="flex items-center justify-between text-xs uppercase tracking-wide text-cyan-100/50">
-                    <span>{group.label}</span>
-                    <span>{group.colors.length} hues</span>
-                  </div>
-                  <div className="grid grid-cols-6 gap-3">
-                    {group.colors.map((hex) => (
-                      <button
-                        key={`${group.label}-${hex}`}
-                        type="button"
-                        onClick={() => {
-                          setSelectedColor(hexToRgba(hex));
-                          setColorHex(hex);
-                          setTool("brush");
-                        }}
-                        style={{ background: hex }}
-                        className={`h-10 w-10 rounded-xl border transition ${
-                          colorHex === hex
-                            ? "border-cyan-200 shadow-[0_0_18px_rgba(16,227,255,0.4)]"
-                            : "border-cyan-500/30 hover:border-cyan-200/60"
-                        }`}
-                        aria-label={`Use color ${hex}`}
-                      />
-                    ))}
-                  </div>
+              <div className="mt-4 flex flex-wrap gap-3">
+                <button
+                  type="button"
+                  onClick={() => setTool("brush")}
+                  className={`rounded-lg border px-4 py-2 text-sm font-semibold transition ${
+                    tool === "brush"
+                      ? "border-cyan-400 bg-cyan-500/20 text-cyan-50"
+                      : "border-cyan-500/30 bg-black/60 text-cyan-100/70 hover:border-cyan-300/50 hover:bg-black/50"
+                  }`}
+                >
+                  Brush
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTool("eyedropper")}
+                  className={`rounded-lg border px-4 py-2 text-sm font-semibold transition ${
+                    tool === "eyedropper"
+                      ? "border-cyan-400 bg-cyan-500/20 text-cyan-50"
+                      : "border-cyan-500/30 bg-black/60 text-cyan-100/70 hover:border-cyan-300/50 hover:bg-black/50"
+                  }`}
+                >
+                  Eyedropper
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTool("erase")}
+                  className={`rounded-lg border px-4 py-2 text-sm font-semibold transition ${
+                    tool === "erase"
+                      ? "border-cyan-400 bg-cyan-500/20 text-cyan-50"
+                      : "border-cyan-500/30 bg-black/60 text-cyan-100/70 hover:border-cyan-300/50 hover:bg-black/50"
+                  }`}
+                >
+                  Erase
+                </button>
+              </div>
+              <div className="mt-6">
+                <p className="text-xs font-semibold uppercase tracking-wide text-cyan-100/60">Brush size</p>
+                <div className="mt-3 flex items-center gap-3">
+                  <input
+                    type="range"
+                    min={1}
+                    max={6}
+                    value={brushSize}
+                    onChange={(event) => setBrushSize(Number(event.target.value))}
+                    className="accent-cyan-400"
+                  />
+                  <span className="text-sm text-cyan-100/70">{brushSize} px</span>
                 </div>
-              ))}
-            </div>
-            <div className="mt-4 rounded-xl border border-cyan-500/30 bg-black/60 p-3">
-              <div className="flex items-center justify-between text-xs uppercase tracking-wide text-cyan-100/50">
-                <span>Custom</span>
-                <span className="font-mono text-cyan-100/80">{colorHex.toUpperCase()}</span>
               </div>
-              <input
-                type="color"
-                value={colorHex}
-                onChange={(event) => {
-                  setColorHex(event.target.value);
-                  setSelectedColor(hexToRgba(event.target.value));
-                  setTool("brush");
-                }}
-                className="mt-3 h-12 w-full cursor-pointer rounded-lg border border-cyan-400/40 bg-transparent"
-              />
-            </div>
-          </div>
+            </section>
 
-          <div>
-            <h3 className="text-sm font-semibold uppercase tracking-wide text-cyan-100/70">Staged diff</h3>
-            <ul className="mt-4 space-y-2 text-sm text-cyan-100/70">
-              <li className="flex items-center justify-between">
-                <span>Pixels queued</span>
-                <span className="font-semibold text-white">{pendingPixels}</span>
-              </li>
-              <li className="flex items-center justify-between">
-                <span>Estimated spend</span>
-                <span className="font-semibold text-white">{formatLamports(estimatedPrice, 3)} ◎</span>
-              </li>
-              <li className="flex items-center justify-between">
-                <span>Current mint price</span>
-                <span className="font-semibold text-white">{formatLamports(topRowStats.mintPrice ?? "0", 3)} ◎</span>
-              </li>
-              <li className="flex items-center justify-between">
-                <span>Lifetime volume</span>
-                <span className="font-semibold text-white">{formatLamports(topRowStats.totalSpend ?? "0", 2)} ◎</span>
-              </li>
-              <li className="flex items-center justify-between">
-                <span>Canvas refreshed</span>
-                <span className="font-semibold text-white">{formatRelativeTime(metadata?.stats?.updatedAt ?? null)}</span>
-              </li>
-            </ul>
+            <section className="rounded-2xl border border-slate-800 bg-slate-950/70 p-6">
+              <h3 className="text-sm font-semibold uppercase tracking-wide text-cyan-100/70">Palette</h3>
+              <p className="mt-1 text-xs text-cyan-100/60">Select a hue or add your own.</p>
+              <div className="mt-4 space-y-4">
+                {PALETTE_GROUPS.map((group) => (
+                  <div key={group.label} className="space-y-2">
+                    <div className="flex items-center justify-between text-xs uppercase tracking-wide text-cyan-100/50">
+                      <span>{group.label}</span>
+                      <span>{group.colors.length} hues</span>
+                    </div>
+                    <div className="grid grid-cols-6 gap-3">
+                      {group.colors.map((hex) => (
+                        <button
+                          key={`${group.label}-${hex}`}
+                          type="button"
+                          onClick={() => {
+                            setSelectedColor(hexToRgba(hex));
+                            setColorHex(hex);
+                            setTool("brush");
+                          }}
+                          style={{ background: hex }}
+                          className={`h-4 w-4 rounded-md border transition ${
+                            colorHex === hex
+                              ? "border-cyan-200 shadow-[0_0_18px_rgba(16,227,255,0.4)]"
+                              : "border-cyan-500/30 hover:border-cyan-200/60"
+                          }`}
+                          aria-label={`Use color ${hex}`}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div className="mt-4 rounded-xl border border-slate-800 bg-slate-950/60 p-3">
+                <div className="flex items-center justify-between text-xs uppercase tracking-wide text-cyan-100/50">
+                  <span>Custom</span>
+                  <span className="font-mono text-cyan-100/80">{colorHex.toUpperCase()}</span>
+                </div>
+                <input
+                  type="color"
+                  value={colorHex}
+                  onChange={(event) => {
+                    setColorHex(event.target.value);
+                    setSelectedColor(hexToRgba(event.target.value));
+                    setTool("brush");
+                  }}
+                  className="mt-3 h-12 w-full cursor-pointer rounded-lg border border-cyan-400/40 bg-transparent"
+                />
+              </div>
+            </section>
           </div>
+        </div>
+      </div>
 
+      <section className="rounded-2xl border border-slate-800 bg-slate-950/70 p-6">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <h3 className="text-sm font-semibold uppercase tracking-wide text-cyan-100/70">Staged diff</h3>
+          {!connected && <p className="text-xs text-rose-300/80">Connect a wallet from the navigation bar to submit changes.</p>}
+        </div>
+        <ul className="mt-4 grid gap-4 text-sm text-cyan-100/70 sm:grid-cols-2 lg:grid-cols-4">
+          <li className="rounded-lg border border-slate-800 bg-slate-950/60 px-4 py-3">
+            <p className="text-xs uppercase tracking-wide text-cyan-200/60">Pixels queued</p>
+            <p className="mt-2 text-lg font-semibold text-white">{pendingPixels}</p>
+          </li>
+          <li className="rounded-lg border border-slate-800 bg-slate-950/60 px-4 py-3">
+            <p className="text-xs uppercase tracking-wide text-cyan-200/60">Estimated spend</p>
+            <p className="mt-2 text-lg font-semibold text-white">{formatLamports(estimatedPrice, 3)} ◎</p>
+          </li>
+          <li className="rounded-lg border border-slate-800 bg-slate-950/60 px-4 py-3">
+            <p className="text-xs uppercase tracking-wide text-cyan-200/60">Current mint price</p>
+            <p className="mt-2 text-lg font-semibold text-white">{formatLamports(topRowStats.mintPrice ?? "0", 3)} ◎</p>
+          </li>
+          <li className="rounded-lg border border-slate-800 bg-slate-950/60 px-4 py-3">
+            <p className="text-xs uppercase tracking-wide text-cyan-200/60">Lifetime volume</p>
+            <p className="mt-2 text-lg font-semibold text-white">{formatLamports(topRowStats.totalSpend ?? "0", 2)} ◎</p>
+          </li>
+        </ul>
+        <div className="mt-6 flex flex-wrap items-center justify-between gap-4">
+          <p className="text-xs uppercase tracking-wide text-cyan-200/60">
+            Canvas refreshed {formatRelativeTime(metadata?.stats?.updatedAt ?? null)}
+          </p>
           <button
             type="button"
             onClick={handleSubmit}
             disabled={isSubmitting || !connected || pendingPixels === 0}
-            className="mt-2 w-full rounded-full border border-cyan-400/60 bg-cyan-500/20 px-5 py-3 text-sm font-semibold text-cyan-50 transition hover:bg-cyan-400/30 disabled:cursor-not-allowed disabled:border-cyan-400/30 disabled:bg-cyan-500/10 disabled:text-cyan-200/40"
+            className="rounded-lg border border-cyan-400/60 bg-cyan-500/20 px-5 py-3 text-sm font-semibold text-cyan-50 transition hover:bg-cyan-400/30 disabled:cursor-not-allowed disabled:border-cyan-400/30 disabled:bg-cyan-500/10 disabled:text-cyan-200/40"
           >
             {isSubmitting ? "Submitting..." : pendingPixels ? "Commit pixels to Solana" : "Stage some pixels"}
           </button>
-          {!connected && (
-            <p className="text-xs text-rose-300/80">Connect a wallet to submit changes.</p>
-          )}
-        </aside>
-      </div>
+        </div>
+      </section>
 
       {status && (
         <div

@@ -46,7 +46,11 @@ export function NavBar() {
   };
 
   return (
-    <header className="sticky top-0 z-50 border-b border-slate-800/80 bg-slate-950/85 backdrop-blur-xl">
+    <header
+      className={`sticky top-0 z-50 border-b border-slate-800/80 ${
+        isAdminRoute ? "bg-slate-950" : "bg-slate-950/85 backdrop-blur-xl"
+      }`}
+    >
       <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-5 sm:px-8">
         <Link href="/" className="flex items-center gap-2 font-semibold text-cyan-100">
           <span className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-cyan-500/40 bg-cyan-500/10 text-sm font-bold text-cyan-200">

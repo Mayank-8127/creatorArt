@@ -87,7 +87,7 @@ export function AdminInitializePanel() {
   }, [connection, publicKey, sendTransaction]);
 
   return (
-    <section className="flex h-full w-full flex-col gap-6 rounded-2xl border border-slate-700 bg-slate-950/80 p-8 shadow-[0_0_30px_rgba(14,116,144,0.18)]">
+  <section className="flex h-full w-full flex-col gap-6 rounded-2xl border border-slate-800 bg-slate-950/70 p-8">
       <header className="flex flex-col gap-2">
         <h2 className="text-xl font-semibold text-white">Finalize Initialization</h2>
         <p className="text-sm text-cyan-100/70">Submit the initialization transaction to set up on-chain state.</p>
