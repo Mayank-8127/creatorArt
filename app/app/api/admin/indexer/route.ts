@@ -1,6 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 import { runIndexer } from "@/app/lib/indexer/indexer";
 
+async function executeIndexer(maxBatches?: number) {
+  const result = await runIndexer({ maxBatches });
+  return NextResponse.json(result);
+}
+
+export async function GET() {
+  return executeIndexer();
+}
+
 export async function POST(req: NextRequest) {
   let body: unknown;
   try {
@@ -14,6 +23,5 @@ export async function POST(req: NextRequest) {
     ? Math.floor(maxBatchesRaw)
     : undefined;
 
-  const result = await runIndexer({ maxBatches });
-  return NextResponse.json(result);
+  return executeIndexer(maxBatches);
 }
