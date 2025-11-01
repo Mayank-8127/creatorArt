@@ -58,7 +58,7 @@ export function CreatorsShowcase({ creators }: CreatorsShowcaseProps) {
   }, [creators, query, sortKey]);
 
   return (
-    <section className="relative z-10 mx-auto max-w-6xl space-y-6 px-4 pb-20">
+    <section id="creators" className="relative z-10 mx-auto max-w-6xl space-y-6 px-4 pb-20">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h2 className="text-2xl font-semibold text-white">Creators live on-chain</h2>
@@ -71,14 +71,14 @@ export function CreatorsShowcase({ creators }: CreatorsShowcaseProps) {
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder="Search creators"
-            className="w-full rounded-xl border border-cyan-500/40 bg-black/40 px-4 py-2 text-sm text-cyan-100 placeholder:text-cyan-200/40 focus:border-cyan-300 focus:outline-none focus:ring-2 focus:ring-cyan-500/40 sm:w-64"
+            className="w-full rounded-md border border-slate-700 bg-slate-950/80 px-4 py-2 text-sm text-cyan-100 placeholder:text-cyan-200/40 focus:border-cyan-400 focus:outline-none focus:ring-2 focus:ring-cyan-500/30 sm:w-64"
           />
-          <label className="flex items-center gap-2 text-xs uppercase tracking-wide text-cyan-200/60">
-            Sort
+          <label className="flex w-full items-center justify-between gap-3 text-xs uppercase tracking-wide text-cyan-200/60 sm:w-auto">
+            <span>Sort</span>
             <select
               value={sortKey}
               onChange={(event) => setSortKey(event.target.value as SortKey)}
-              className="rounded-xl border border-cyan-500/40 bg-black/40 px-3 py-2 text-sm text-cyan-100 focus:border-cyan-300 focus:outline-none focus:ring-2 focus:ring-cyan-500/40"
+              className="w-44 rounded-md border border-slate-700 bg-slate-950/80 px-3 py-2 text-sm text-cyan-100 focus:border-cyan-400 focus:outline-none focus:ring-2 focus:ring-cyan-500/30 sm:w-44"
             >
               {sortOptions.map((option) => (
                 <option key={option.key} value={option.key}>
@@ -99,11 +99,12 @@ export function CreatorsShowcase({ creators }: CreatorsShowcaseProps) {
           const updated = formatRelativeTime(creator.metrics?.updatedAt);
 
           return (
-            <article
+            <Link
               key={creator.username}
-              className="group relative overflow-hidden rounded-2xl border border-cyan-500/30 bg-linear-to-br from-black/70 via-slate-950/80 to-cyan-950/60 p-px shadow-lg shadow-cyan-500/20 transition hover:border-cyan-300/70 hover:shadow-cyan-300/30"
+              href={`/creators/${creator.username}`}
+              className="group relative block overflow-hidden rounded-2xl border border-slate-700 bg-slate-950/80 transition hover:border-cyan-400/50 focus-visible:ring-2 focus-visible:ring-cyan-400 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-950"
             >
-              <div className="rounded-2xl bg-black/80 p-6">
+              <article className="rounded-2xl border border-transparent bg-black/70 p-6 transition group-hover:border-cyan-500/30">
                 <div className="flex items-start justify-between">
                   <div>
                     <h3 className="text-lg font-semibold text-white">
@@ -111,7 +112,7 @@ export function CreatorsShowcase({ creators }: CreatorsShowcaseProps) {
                     </h3>
                     <p className="text-xs uppercase tracking-wide text-cyan-200/70">@{creator.username}</p>
                   </div>
-                  <span className="rounded-full border border-cyan-500/40 bg-cyan-500/10 px-3 py-1 text-xs font-medium text-cyan-200">
+                  <span className="rounded-md border border-cyan-500/30 bg-slate-950/70 px-3 py-1 text-xs font-medium text-cyan-200">
                     {formatNumber(creator.leafCount)} nodes
                   </span>
                 </div>
@@ -142,19 +143,15 @@ export function CreatorsShowcase({ creators }: CreatorsShowcaseProps) {
                   </div>
                 </div>
 
-                <div className="mt-6 flex items-center justify-between">
-                  <div className="text-xs text-cyan-200/60">
-                    Escrow: {formatLamports(creator.pendingEscrowLamports, 2)} ◎
-                  </div>
-                  <Link
-                    href={`/creators/${creator.username}`}
-                    className="rounded-full border border-cyan-400/60 bg-cyan-500/20 px-4 py-2 text-sm font-semibold text-cyan-100 transition hover:bg-cyan-400/40"
-                  >
-                    Enter Canvas
-                  </Link>
+                <div className="mt-6 flex items-center justify-between text-xs text-cyan-200/60">
+                  <span>Escrow: {formatLamports(creator.pendingEscrowLamports, 2)} ◎</span>
+                  <span className="text-sm font-medium text-cyan-200 transition group-hover:text-cyan-100">
+                    View canvas
+                    {" ->"}
+                  </span>
                 </div>
-              </div>
-            </article>
+              </article>
+            </Link>
           );
         })}
       </div>

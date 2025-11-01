@@ -4,7 +4,6 @@ import type React from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ComputeBudgetProgram, Connection, PublicKey, SendTransactionError, Transaction } from "@solana/web3.js";
 import { useConnection, useWallet } from "@solana/wallet-adapter-react";
-import { WalletMultiButton } from "@solana/wallet-adapter-react-ui";
 import { WalletSendTransactionError } from "@solana/wallet-adapter-base";
 import type { CreatorOverview } from "@/app/lib/services/publicData";
 import { formatLamports, formatRelativeTime } from "@/app/lib/format";
@@ -1468,9 +1467,9 @@ export function CanvasWorkspace({ username, initialProfile }: CanvasWorkspacePro
                 aria-hidden="true"
               />
             </div>
-            <div className="mt-4">
-              <WalletMultiButton className="w-full justify-center rounded-xl border border-cyan-400/40 bg-black/40 px-4 py-2 text-sm font-semibold text-cyan-100 hover:border-cyan-300/70 hover:bg-cyan-500/30" />
-            </div>
+            <p className="mt-4 text-xs text-cyan-100/70">
+              Manage connections from the top navigation bar to authorise pixel submissions.
+            </p>
           </div>
 
           <div>
