@@ -18,6 +18,22 @@ const kalam = Kalam({
 export const metadata: Metadata = {
   title: "CreatorArt",
   description: "Collaborative Solana-powered art canvases for creators and communities.",
+  openGraph: {
+    title: "CreatorArt",
+    description: "Collaborative Solana-powered art canvases for creators and communities.",
+    images: ["/hero-visual.svg"],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "CreatorArt",
+    description: "Collaborative Solana-powered art canvases for creators and communities.",
+    images: ["/hero-visual.svg"],
+  },
+  icons: {
+    icon: "/hero-visual-icon.svg",
+    shortcut: "/hero-visual-icon.svg",
+    apple: "/hero-visual-icon.svg",
+  },
 };
 
 export default function RootLayout({
